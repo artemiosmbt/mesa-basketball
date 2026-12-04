@@ -34,6 +34,7 @@ import {
   relinkBookingBatch,
   setAppliedAccountCredit,
   releaseBulkBatch,
+  getOwnPendingCheckoutSessionIds,
   type Registration,
 } from "@/lib/supabase";
 import { newGymNotes } from "@/lib/new-gym-server";
@@ -1173,6 +1174,32 @@ export async function expireAbandonedPackage(packageId: string): Promise<void> {
  * finalizePaidCheckoutSession's package_enrollment branch, since
  * client_reference_id means something different for each.
  */
+// A client starting a new booking has left any checkout they opened before
+// (backed out of Stripe, closed the tab). Until Stripe's 30-minute expiry,
+// that unpaid booking would still count against the same slot, and they'd
+// be told their own session was "no longer available." End those first, the
+// same way api/checkout/release does. Never throws: a Stripe hiccup just
+// leaves things as they were.
+export async function releaseOwnOpenCheckouts(email: string, phone: string): Promise<void> {
+  try {
+    const ids = await getOwnPendingCheckoutSessionIds(email, phone);
+    if (ids.length === 0) return;
+    const stripe = getStripe();
+    for (const id of ids) {
+      try {
+        let session = await stripe.checkout.sessions.retrieve(id);
+        if (session.payment_status === "paid" || session.status === "complete") continue;
+        if (session.status === "open") session = await stripe.checkout.sessions.expire(id);
+        if (session.status === "expired") await expireAbandonedCheckoutSession(session);
+      } catch (err) {
+        console.error(`Could not release earlier checkout ${id}:`, err);
+      }
+    }
+  } catch (err) {
+    console.error("releaseOwnOpenCheckouts failed:", err);
+  }
+}
+
 export async function expireAbandonedCheckoutSession(session: Stripe.Checkout.Session): Promise<void> {
   const referenceId = session.client_reference_id;
   if (!referenceId) return;

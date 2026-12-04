@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Oswald, Fira_Sans_Condensed } from "next/font/google";
 import "./globals.css";
 import { AppInstallBanner, AppInstallDesktopPopup } from "./AppInstall";
+import CampPromoPopup from "./CampPromoPopup";
 
 const oswald = Oswald({
   subsets: ["latin"],
@@ -76,6 +77,7 @@ export default function RootLayout({
         {children}
         <AppInstallBanner />
         <AppInstallDesktopPopup />
+        <CampPromoPopup />
       </body>
     </html>
   );

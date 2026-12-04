@@ -4,6 +4,7 @@ import { useState, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import Image from "next/image";
 import { authClient, ADMIN_EMAIL } from "@/lib/auth";
 import LandingNav from "@/app/LandingNav";
+import { goToCheckout, watchForCheckoutReturn } from "@/lib/checkout-return";
 import { REFERRAL_PROGRAM_ENABLED, REFERRAL_CREDIT_REDEMPTION_ENABLED, NEW_CLIENT_DISCOUNT_ENABLED, ARTEMIOS_PACKAGES_AVAILABLE } from "@/lib/feature-flags";
 import { getTrainerBioSlug, getTrainerTier, normalizeTrainerTier, formatTrainerForDisplay, athleteTriggersCoachZNcaaNotice, COACH_Z_NCAA_NOTICE_MESSAGE, trainerNamesMatch, OWNER_TRAINER_NAME, ALL_TRAINER_NAMES, sortTrainerNames, type TrainerTier } from "@/lib/trainers";
 import { calcServiceFee, serviceFeeLabel, serviceFeeItemName, isPercentServiceFee, SERVICE_FEE_PERCENT_TEXT, packagePrice, PRIVATE_RATE_BY_TIER, GROUP_PRIVATE_RATE_BY_TIER, calcPrivatePrice as getPrivatePrice, REFERRAL_CREDIT_SESSION_PRICE, packageCoversTrainerTier } from "@/lib/pricing";
@@ -1045,7 +1046,7 @@ export default function Home() {
   const [showReferralInfo, setShowReferralInfo] = useState(false);
 
   useEffect(() => {
-    fetch("/api/schedule")
+    const load = () => fetch("/api/schedule")
       .then((r) => r.json())
       .then((data) => {
         if (data.error) {
@@ -1060,6 +1061,14 @@ export default function Home() {
       })
       .catch(() => setError("Failed to load schedule"))
       .finally(() => setLoading(false));
+    // Coming back from Stripe without paying: end that checkout first (frees
+    // the slot), then load availability. A back-button return restores this
+    // page as it was, mid-"Redirecting", so unstick the form too.
+    return watchForCheckoutReturn(() => {
+      setSubmitting(false);
+      setPkgSubmitting(false);
+      load();
+    });
   }, []);
 
   // Scroll to hash anchor after data loads (fixes mobile layout-shift issue)
@@ -1559,7 +1568,7 @@ export default function Home() {
         // of being confirmed immediately — the booking finalizes once payment
         // succeeds via the webhook.
         if (result?.checkoutUrl) {
-          window.location.href = result.checkoutUrl;
+          goToCheckout(result.checkoutUrl);
           return;
         }
         setCalendarSessions((modal.selectedGroupSessions || []).map((s) => ({
@@ -1628,7 +1637,7 @@ export default function Home() {
           // of being confirmed immediately — the booking finalizes once
           // payment succeeds via the webhook.
           if (result?.checkoutUrl) {
-            window.location.href = result.checkoutUrl;
+            goToCheckout(result.checkoutUrl);
             return;
           }
           setCalendarSessions(campSessions.map((s) => ({
@@ -1708,7 +1717,7 @@ export default function Home() {
         // Owes money → sent to Stripe Checkout instead of being confirmed
         // immediately; the booking finalizes once payment succeeds.
         if (result?.checkoutUrl) {
-          window.location.href = result.checkoutUrl;
+          goToCheckout(result.checkoutUrl);
           return;
         }
         setCalendarSessions(datesToBook.filter((b) => b.date && b.startTime).map((b) => ({
@@ -1765,7 +1774,7 @@ export default function Home() {
       // Checkout instead of being confirmed immediately — nothing to show
       // here yet, the booking finalizes once payment succeeds.
       if (result?.checkoutUrl) {
-        window.location.href = result.checkoutUrl;
+        goToCheckout(result.checkoutUrl);
         return;
       }
       setCalendarSessions([{
@@ -1896,7 +1905,7 @@ export default function Home() {
         setPkgResult({ success: false, message: data.error || "Enrollment failed." });
         setPkgSubmitting(false);
       } else if (data.checkoutUrl) {
-        window.location.href = data.checkoutUrl;
+        goToCheckout(data.checkoutUrl);
         return;
       } else {
         setPkgResult({ success: true, message: `You're enrolled! Check your email for details. Book your ${pkgModal.packageType} private sessions for ${pkgMonthOptions.find(o => o.value === pkgMonth)?.label} and we'll track them automatically.${referralNote(!!data.referralApplied, pkgReferralCode)}` });

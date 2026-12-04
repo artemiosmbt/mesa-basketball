@@ -5,6 +5,7 @@ import { PRIVATE_RATE_BY_TIER, GROUP_PRIVATE_RATE_BY_TIER, calcPrivatePrice as g
 import { REFERRAL_PROGRAM_ENABLED } from "@/lib/feature-flags";
 import { formatTrainerForDisplay, trainerNamesMatch, athleteTriggersCoachZNcaaNotice, kidsTriggerCoachZNcaaNotice, COACH_Z_NCAA_NOTICE_MESSAGE } from "@/lib/trainers";
 import { normalizedAthleteName, type Athlete } from "@/lib/athletes";
+import { goToCheckout, watchForCheckoutReturn } from "@/lib/checkout-return";
 import { etWallClockToMs, parseTimeOfDay, todayET } from "@/lib/et-time";
 
 const LOCATION_LINKS: Record<string, { name: string; url: string }> = {
@@ -320,6 +321,14 @@ export default function ManageBooking({
     }
   }, []);
 
+  // Back from Stripe without paying a reschedule/player-change charge: end
+  // that checkout now (nothing about the original booking changes) and
+  // unstick the form a back-button return restores mid-"Redirecting".
+  useEffect(() => watchForCheckoutReturn(() => {
+    setRescheduling(false);
+    setSavingPlayers(false);
+  }), []);
+
   // Default reschedule type to match the original booking type when the panel opens
   useEffect(() => {
     if (showReschedule && booking?.type) {
@@ -621,7 +630,7 @@ export default function ManageBooking({
       // this Stripe Checkout completes, so redirect instead of showing
       // success yet, same as any other real Stripe charge in this app.
       if (data.checkoutUrl) {
-        window.location.href = data.checkoutUrl;
+        goToCheckout(data.checkoutUrl);
         return;
       }
       setBooking((prev) => prev ? { ...prev, kids: data.newKids } : null);
@@ -752,7 +761,7 @@ export default function ManageBooking({
       // session is already cancelled, and the new one finalizes once payment
       // succeeds via the webhook.
       if (data.checkoutUrl) {
-        window.location.href = data.checkoutUrl;
+        goToCheckout(data.checkoutUrl);
         return;
       }
       setRescheduled(true);

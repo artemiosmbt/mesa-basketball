@@ -65,8 +65,17 @@ body {
   50% { transform: translate(18px, 260px) rotate(180deg); }
   100% { transform: translate(-6px, 560px) rotate(360deg); }
 }
+/* Holiday camp popup: pops in with a quick bright flash */
+.camp-promo-pop {
+  animation: camp-promo-pop 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.25) both;
+}
+@keyframes camp-promo-pop {
+  0% { transform: scale(0.82); opacity: 0; filter: brightness(2.2); }
+  55% { transform: scale(1.03); opacity: 1; filter: brightness(1.5); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
 @media (prefers-reduced-motion: reduce) {
-  .festive-snow, .festive-flake { animation: none; }
+  .festive-snow, .festive-flake, .camp-promo-pop { animation: none; }
 }
 .candy-stripe {
   background: repeating-linear-gradient(45deg, #dc2626 0 10px, #f8fafc 10px 20px);

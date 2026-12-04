@@ -10,6 +10,7 @@ import {
   finalizeConfirmedPrivateSeriesBooking,
   finalizeConfirmedWeeklyBooking,
   finalizeConfirmedCampBooking,
+  releaseOwnOpenCheckouts,
 } from "@/lib/booking-finalize";
 import {
   addRegistrationWithRewards,
@@ -231,6 +232,10 @@ export async function POST(req: NextRequest) {
         { status: 429 }
       );
     }
+
+    // Trying again after backing out of Stripe: end their own earlier unpaid
+    // checkout first, so it can't block the very slot they're re-booking.
+    await releaseOwnOpenCheckouts(String(email), String(phone));
 
     // Validated once at the boundary — every price computation below trusts
     // this to be a real, positive, reasonably-bounded headcount. Unvalidated,
@@ -496,7 +501,7 @@ export async function POST(req: NextRequest) {
           },
         ],
         success_url: `${origin}/booking-confirmed?session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${origin}/schedule?checkout=cancelled`,
+        cancel_url: `${origin}/schedule?checkout=cancelled&ref=${bookingBatchId}`,
         expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
       });
 
@@ -754,7 +759,7 @@ export async function POST(req: NextRequest) {
           },
         ],
         success_url: `${origin}/booking-confirmed?session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${origin}/schedule?checkout=cancelled`,
+        cancel_url: `${origin}/schedule?checkout=cancelled&ref=${bookingBatchId}`,
         expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
       });
 
@@ -1086,7 +1091,7 @@ export async function POST(req: NextRequest) {
           },
         ],
         success_url: `${origin}/booking-confirmed?session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${origin}/schedule?checkout=cancelled`,
+        cancel_url: `${origin}/schedule?checkout=cancelled&ref=${bookingBatchId}`,
         expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
       });
 
@@ -1302,7 +1307,7 @@ export async function POST(req: NextRequest) {
           },
         ],
         success_url: `${origin}/booking-confirmed?session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${origin}/schedule?checkout=cancelled`,
+        cancel_url: `${origin}/schedule?checkout=cancelled&ref=${bookingBatchId}`,
         expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
       });
 

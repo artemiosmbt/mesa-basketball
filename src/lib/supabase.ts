@@ -1182,6 +1182,50 @@ export async function abandonPendingBookingBatch(bookingBatchId: string): Promis
  * it's abandoned (a missed/delayed webhook must not cause a real payment
  * to get marked "no charge" a couple hours later).
  */
+// The Stripe session behind a still-unpaid checkout, from the reference we
+// put in its cancel_url: a booking batch id, or "pkg:<id>" for a monthly
+// package. Used by api/checkout/release when a client backs out of Stripe.
+const CHECKOUT_REF_ID = /^[0-9a-f-]{20,64}$/i;
+export async function findPendingCheckoutSessionId(ref: string): Promise<string | null> {
+  const supabase = getSupabase();
+  const isPackage = ref.startsWith("pkg:");
+  const id = isPackage ? ref.slice(4) : ref;
+  if (!CHECKOUT_REF_ID.test(id)) return null;
+  if (isPackage) {
+    const { data } = await supabase.from("monthly_packages").select("stripe_checkout_session_id").eq("id", id).eq("status", "pending_payment").maybeSingle();
+    return (data?.stripe_checkout_session_id as string | null) ?? null;
+  }
+  const { data } = await supabase
+    .from("registrations")
+    .select("stripe_checkout_session_id")
+    .eq("booking_batch_id", id)
+    .eq("status", "pending_payment")
+    .not("stripe_checkout_session_id", "is", null)
+    .limit(1);
+  return (data?.[0]?.stripe_checkout_session_id as string | null) ?? null;
+}
+
+// Stripe sessions behind this client's own still-unpaid bookings from the
+// last hour (Stripe checkouts live 30 minutes). Matched on email AND phone,
+// both of which a new booking must give, so someone typing another family's
+// email alone can't end their checkout.
+export async function getOwnPendingCheckoutSessionIds(email: string, phone: string): Promise<string[]> {
+  const supabase = getSupabase();
+  const digits = (v: string) => v.replace(/\D/g, "").slice(-10);
+  const want = digits(phone);
+  if (!email || want.length < 10) return [];
+  const cutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const { data, error } = await supabase
+    .from("registrations")
+    .select("phone, stripe_checkout_session_id")
+    .eq("email", email.trim().toLowerCase())
+    .eq("status", "pending_payment")
+    .not("stripe_checkout_session_id", "is", null)
+    .gte("created_at", cutoff);
+  if (error || !data) return [];
+  return Array.from(new Set(data.filter((r) => digits((r.phone as string) || "") === want).map((r) => r.stripe_checkout_session_id as string)));
+}
+
 export async function getStalePendingBatches(olderThanMs: number): Promise<{ bookingBatchId: string; checkoutSessionId: string | null }[]> {
   const supabase = getSupabase();
   const cutoff = new Date(Date.now() - olderThanMs).toISOString();

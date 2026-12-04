@@ -3,6 +3,7 @@
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
+import { forgetCheckout } from "@/lib/checkout-return";
 
 type CalSession = { date: string; startTime: string; endTime: string; location: string; title: string };
 
@@ -69,6 +70,7 @@ function BookingConfirmedContent() {
   const [calendarSessions, setCalendarSessions] = useState<CalSession[]>([]);
 
   useEffect(() => {
+    forgetCheckout();
     if (!sessionId) return;
     fetch(`/api/booking-confirmed-details?session_id=${encodeURIComponent(sessionId)}`)
       .then((r) => r.json())

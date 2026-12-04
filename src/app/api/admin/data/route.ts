@@ -22,6 +22,19 @@ async function feeEventsFor(supabase: SupabaseClient, regs: { id: string }[] | n
   return data;
 }
 
+// A booking someone started but hasn't paid for isn't a booking yet: they're
+// on the Stripe page, backed out, or closed the tab (Stripe expires that
+// checkout after 30 minutes and the webhook marks it abandoned). The
+// dashboard leaves those out. One still unpaid after 2 hours means a webhook
+// went missing (the daily expire-pending-payments sweep fixes it), so those
+// stay visible.
+const UNPAID_HIDDEN_FOR_MS = 2 * 60 * 60 * 1000;
+function notFreshUnpaid(r: { status?: string | null; created_at?: string | null }): boolean {
+  if (r.status !== "pending_payment") return true;
+  const age = Date.now() - Date.parse(r.created_at ?? "");
+  return !(age < UNPAID_HIDDEN_FOR_MS);
+}
+
 // Mirrors admin/page.tsx's identical client-side helpers exactly — moved
 // here too since ?view=clients now does this aggregation server-side.
 function dateMs(d: string | null): number {
@@ -94,11 +107,12 @@ export async function GET(req: NextRequest) {
         // dashboard needing the site-wide profiles list loaded at all.
         supabase.from("profiles").select("email, phone, parent_name, kids, video_consent").eq("email", emailFilter.trim().toLowerCase()),
       ]);
-      const enrichedClient = await attachComputedFields(supabase, clientRegs || [], clientPackages || []);
+      const shownClientRegs = (clientRegs || []).filter(notFreshUnpaid);
+      const enrichedClient = await attachComputedFields(supabase, shownClientRegs, clientPackages || []);
       // Late cancels/reschedules for these exact bookings — the only way to
       // tell a session that was moved from one that was simply cancelled, and
       // the reason a package session was forfeited rather than handed back.
-      const clientLateFees = await feeEventsFor(supabase, clientRegs as { id: string }[] | null);
+      const clientLateFees = await feeEventsFor(supabase, shownClientRegs as { id: string }[]);
       return NextResponse.json({
         registrations: enrichedClient,
         profile: clientProfileRows?.[0] || null,
@@ -140,7 +154,7 @@ export async function GET(req: NextRequest) {
     const buildClientRegsQuery = () => {
       let clientRegsQuery = supabase
         .from("registrations_with_parsed_date")
-        .select("id, email, parent_name, phone, kids, booked_date")
+        .select("id, email, parent_name, phone, kids, booked_date, status, created_at")
         .neq("status", "payment_abandoned");
       if (clientsTrainerFilter) {
         clientRegsQuery = clientRegsQuery.eq("booked_trainer_normalized", clientsTrainerFilter);
@@ -171,7 +185,7 @@ export async function GET(req: NextRequest) {
       count: number; lastDate: number; videoConsent: boolean | null; referralsAvailable: number; referralsTotal: number;
     }
     const clientMap = new Map<string, ClientSummary>();
-    for (const r of clientRegs || []) {
+    for (const r of (clientRegs || []).filter(notFreshUnpaid)) {
       const key = r.email || r.parent_name;
       if (!key) continue;
       const d = dateMs(r.booked_date);
@@ -308,8 +322,9 @@ export async function GET(req: NextRequest) {
       calQuery,
       supabase.from("monthly_packages").select("id, email, package_type, month_year, is_paid").neq("status", "payment_abandoned"),
     ]);
-    const enrichedCal = await attachComputedFields(supabase, calRegs || [], calPackages || []);
-    return NextResponse.json({ registrations: enrichedCal, lateFeeEvents: await feeEventsFor(supabase, calRegs as { id: string }[] | null) });
+    const shownCalRegs = (calRegs || []).filter(notFreshUnpaid);
+    const enrichedCal = await attachComputedFields(supabase, shownCalRegs, calPackages || []);
+    return NextResponse.json({ registrations: enrichedCal, lateFeeEvents: await feeEventsFor(supabase, shownCalRegs as { id: string }[]) });
   }
 
   // Upcoming loads eagerly on every dashboard open (see the lazy-loading
@@ -342,7 +357,7 @@ export async function GET(req: NextRequest) {
       upcomingQuery,
       supabase.from("monthly_packages").select("id, email, package_type, month_year, is_paid").neq("status", "payment_abandoned"),
     ]);
-    const enrichedUpcoming = await attachComputedFields(supabase, upcomingRegs || [], upcomingPackages || []);
+    const enrichedUpcoming = await attachComputedFields(supabase, (upcomingRegs || []).filter(notFreshUnpaid), upcomingPackages || []);
     return NextResponse.json({ registrations: enrichedUpcoming });
   }
 
