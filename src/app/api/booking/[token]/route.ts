@@ -971,7 +971,7 @@ export async function PUT(
       resolvedTrainer = liveMatch.trainer || "Artemios Gavalas";
       const { available } = await checkGroupSessionCapacity(bookedDate, bookedStartTime, sessionGroup || "", liveMatch.maxSpots, resolvedTrainer);
       if (!available) {
-        return NextResponse.json({ error: "That session is now full. Please refresh and try again." }, { status: 400 });
+        return NextResponse.json({ error: "This session may have just been booked or sold out. Please refresh the page and try again." }, { status: 400 });
       }
     }
   } else {
@@ -998,7 +998,7 @@ export async function PUT(
       hasConflictingPrivateBooking(bookedDate, bookedStartTime, bookedEndTime, resolvedTrainer),
     ]);
     if (!slotOffered || slotConflicting) {
-      return NextResponse.json({ error: "That session is no longer available. Please refresh and try again." }, { status: 400 });
+      return NextResponse.json({ error: "This session may have just been booked. Please refresh the page and try again." }, { status: 400 });
     }
   }
 

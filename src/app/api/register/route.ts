@@ -313,7 +313,7 @@ export async function POST(req: NextRequest) {
       if (fullSessions.length > 0) {
         const fullDates = fullSessions.map((s: { date: string }) => s.date).join(", ");
         return NextResponse.json(
-          { error: `The following sessions are full: ${fullDates}. Please deselect them and try again.` },
+          { error: `${fullSessions.length > 1 ? "These sessions" : "This session"} (${fullDates}) may have just been booked or sold out. Please refresh the page and try again.` },
           { status: 400 }
         );
       }
@@ -582,7 +582,7 @@ export async function POST(req: NextRequest) {
       if (fullCampDays.length > 0) {
         const fullDates = fullCampDays.map((s: { date: string }) => s.date).join(", ");
         return NextResponse.json(
-          { error: `The following camp day${fullCampDays.length > 1 ? "s are" : " is"} full: ${fullDates}. Please deselect ${fullCampDays.length > 1 ? "them" : "it"} and try again.` },
+          { error: `This camp${fullCampDays.length > 1 || campSessions.length > 1 ? ` (${fullDates})` : ""} may have just sold out. Please refresh the page and try again.` },
           { status: 400 }
         );
       }
@@ -819,7 +819,7 @@ export async function POST(req: NextRequest) {
       if (invalidSessions.length > 0) {
         const invalidDates = invalidSessions.map((s: { date: string }) => s.date).join(", ");
         return NextResponse.json(
-          { error: `The following date${invalidSessions.length > 1 ? "s are" : " is"} no longer available: ${invalidDates}. Please refresh and try again.` },
+          { error: `${invalidSessions.length > 1 ? "These sessions" : "This session"} (${invalidDates}) may have just been booked. Please refresh the page and try again.` },
           { status: 400 }
         );
       }
@@ -1113,7 +1113,7 @@ export async function POST(req: NextRequest) {
         hasConflictingPrivateBooking(bookedDate, bookedStartTime, bookedEndTime, bookedTrainer),
       ]);
       if (!slotOffered || slotConflicting) {
-        return NextResponse.json({ error: "That session is no longer available. Please refresh and try again." }, { status: 400 });
+        return NextResponse.json({ error: "This session may have just been booked. Please refresh the page and try again." }, { status: 400 });
       }
 
       const newClient = await isNewClient(email, phone);

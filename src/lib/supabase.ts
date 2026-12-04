@@ -1731,20 +1731,20 @@ export async function getGroupSessionEnrollment(): Promise<
   return counts;
 }
 
-// Used only for capacity (checkGroupSessionCapacity) — a genuine race
-// between two DIFFERENT clients for the same last spot, where a
-// pending_payment row briefly needs to count so a second client can't grab
-// a spot while the first is still mid-Stripe-checkout. A real checkout only
-// needs a couple of minutes of protection (pay-or-abandon happens fast);
-// this used to be 10 minutes, which gave a repeated-submission script (no
-// payment required to create a pending row, no rate limiting anywhere in
-// this codebase) a wide, cheap window to permanently squat a session's
-// capacity by resubmitting every ~9 minutes forever. Shortened to raise the
-// cost of that without punishing a genuinely slow real checkout — anyone
-// actually paying resolves (success or abandon) well inside 3 minutes in
-// practice. (checkDuplicateRegistration doesn't use this — see its own
-// comment: it can only ever find the SAME client's own row, never a real race.)
-const PENDING_PAYMENT_GRACE_MS = 3 * 60 * 1000;
+// Whoever reaches the Stripe page first holds the spot while they're on it:
+// their pending_payment row counts against capacity / the trainer's time,
+// so a second family trying the same last spot is told it may have just
+// been booked. The hold lasts as long as that Stripe page can still be paid
+// (checkouts are created with Stripe's 30-minute minimum expiry), plus a
+// minute of slack, so two people can never both be paying for one spot.
+// It ends sooner in the usual cases: backing out of Stripe releases it at
+// once (api/checkout/release), the same client starting over releases
+// their own earlier one (releaseOwnOpenCheckouts), and a paid or expired
+// checkout stops being pending. Only a closed tab waits out the 30 minutes.
+// Repeated holds by one person are capped by /api/register's rate limits.
+// (checkDuplicateRegistration doesn't use this — see its own comment: it
+// can only ever find the SAME client's own row, never a real race.)
+const PENDING_PAYMENT_GRACE_MS = 31 * 60 * 1000;
 
 function pendingPaymentGraceFilter(): string {
   const cutoff = new Date(Date.now() - PENDING_PAYMENT_GRACE_MS).toISOString();
