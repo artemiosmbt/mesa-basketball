@@ -1209,6 +1209,23 @@ export async function findPendingCheckoutSessionId(ref: string): Promise<string 
 // last hour (Stripe checkouts live 30 minutes). Matched on email AND phone,
 // both of which a new booking must give, so someone typing another family's
 // email alone can't end their checkout.
+// Stripe sessions behind unpaid bookings whose 5-minute hold has run out
+// (see PENDING_PAYMENT_GRACE_MS), from the last 35 minutes: anything older
+// is already past Stripe's own 30-minute expiry.
+export async function getStalePendingCheckoutSessionIds(): Promise<string[]> {
+  const supabase = getSupabase();
+  const now = Date.now();
+  const { data, error } = await supabase
+    .from("registrations")
+    .select("stripe_checkout_session_id")
+    .eq("status", "pending_payment")
+    .not("stripe_checkout_session_id", "is", null)
+    .lt("created_at", new Date(now - PENDING_PAYMENT_GRACE_MS).toISOString())
+    .gte("created_at", new Date(now - 35 * 60 * 1000).toISOString());
+  if (error || !data) return [];
+  return Array.from(new Set(data.map((r) => r.stripe_checkout_session_id as string)));
+}
+
 export async function getOwnPendingCheckoutSessionIds(email: string, phone: string): Promise<string[]> {
   const supabase = getSupabase();
   const digits = (v: string) => v.replace(/\D/g, "").slice(-10);
@@ -1731,23 +1748,29 @@ export async function getGroupSessionEnrollment(): Promise<
   return counts;
 }
 
-// Whoever reaches the Stripe page first holds the spot while they're on it:
-// their pending_payment row counts against capacity / the trainer's time,
-// so a second family trying the same last spot is told it may have just
-// been booked. The hold lasts as long as that Stripe page can still be paid
-// (checkouts are created with Stripe's 30-minute minimum expiry), plus a
-// minute of slack, so two people can never both be paying for one spot.
-// It ends sooner in the usual cases: backing out of Stripe releases it at
-// once (api/checkout/release), the same client starting over releases
-// their own earlier one (releaseOwnOpenCheckouts), and a paid or expired
-// checkout stops being pending. Only a closed tab waits out the 30 minutes.
+// Whoever reaches the Stripe page first holds the spot, for at most 5
+// minutes: their pending_payment row counts against capacity / the
+// trainer's time, so a second family trying the same last spot is told it
+// may have just been booked. Backing out of Stripe releases it at once
+// (api/checkout/release), and the same client starting over releases their
+// own (releaseOwnOpenCheckouts). Stripe won't let a checkout page expire
+// sooner than 30 minutes, so the 5-minute limit is enforced here instead:
+// every booking attempt first ends any checkout older than 5 minutes
+// (expireStaleCheckouts in booking-finalize), which frees its spot and
+// means that slow page can no longer be paid.
 // Repeated holds by one person are capped by /api/register's rate limits.
 // (checkDuplicateRegistration doesn't use this — see its own comment: it
 // can only ever find the SAME client's own row, never a real race.)
-const PENDING_PAYMENT_GRACE_MS = 31 * 60 * 1000;
+export const PENDING_PAYMENT_GRACE_MS = 5 * 60 * 1000;
 
+// The filter itself looks back over Stripe's full 30-minute checkout life,
+// not just 5 minutes: holds past 5 minutes have already been ended by
+// expireStaleCheckouts before any availability check runs, so the only ones
+// still pending are checkouts Stripe wouldn't let us end because someone is
+// paying at that very moment. Those must keep the spot.
+const PENDING_HOLD_LOOKBACK_MS = 35 * 60 * 1000;
 function pendingPaymentGraceFilter(): string {
-  const cutoff = new Date(Date.now() - PENDING_PAYMENT_GRACE_MS).toISOString();
+  const cutoff = new Date(Date.now() - PENDING_HOLD_LOOKBACK_MS).toISOString();
   return `status.eq.confirmed,and(status.eq.pending_payment,created_at.gte.${cutoff})`;
 }
 

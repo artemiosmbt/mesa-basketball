@@ -11,6 +11,7 @@ import {
   finalizeConfirmedWeeklyBooking,
   finalizeConfirmedCampBooking,
   releaseOwnOpenCheckouts,
+  expireStaleCheckouts,
 } from "@/lib/booking-finalize";
 import {
   addRegistrationWithRewards,
@@ -235,7 +236,9 @@ export async function POST(req: NextRequest) {
 
     // Trying again after backing out of Stripe: end their own earlier unpaid
     // checkout first, so it can't block the very slot they're re-booking.
-    await releaseOwnOpenCheckouts(String(email), String(phone));
+    // And end anyone's checkout that has used up its 5 minutes, so that page
+    // can't be paid for a spot this booking may now take.
+    await Promise.all([releaseOwnOpenCheckouts(String(email), String(phone)), expireStaleCheckouts()]);
 
     // Validated once at the boundary — every price computation below trusts
     // this to be a real, positive, reasonably-bounded headcount. Unvalidated,

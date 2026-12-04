@@ -25,7 +25,7 @@ import {
   releaseBulkBatch,
 } from "@/lib/supabase";
 import {
-  computeRescheduleMoney, issueStripeRefund, resolvedSessionPrice, describeMoneyOutcome, isLateAction, parseSessionDateTimeET, computeLateFeeAmounts, computeBulkWeeklySettlement, fullPriceForWeeklyRow, rescheduleDiscountPct, settleOldBookingForReschedule, computePlayerEditPricing, parseKidsList } from "@/lib/booking-finalize";
+  computeRescheduleMoney, issueStripeRefund, resolvedSessionPrice, describeMoneyOutcome, isLateAction, parseSessionDateTimeET, computeLateFeeAmounts, computeBulkWeeklySettlement, fullPriceForWeeklyRow, rescheduleDiscountPct, settleOldBookingForReschedule, computePlayerEditPricing, parseKidsList, expireStaleCheckouts } from "@/lib/booking-finalize";
 import { getStripe } from "@/lib/stripe";
 import { issueOnTimeToken, verifyOnTimeToken } from "@/lib/reschedule-grace";
 import { calcServiceFee, serviceFeeItemName, fmtMoney, calcPrivatePrice, getTrainerTier, normalizeTrainerTier, packageCoversTrainerTier } from "@/lib/pricing";
@@ -903,6 +903,9 @@ export async function PUT(
   if (reg.type === "camp") {
     return NextResponse.json({ error: "Camp registrations can't be rescheduled." }, { status: 400 });
   }
+
+  // Same 5-minute rule as a new booking (see expireStaleCheckouts).
+  await expireStaleCheckouts();
 
   const body = await req.json();
   // Note: the client also submits a `sessionTrainer` field for weekly

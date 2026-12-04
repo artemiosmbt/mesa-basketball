@@ -35,6 +35,7 @@ import {
   setAppliedAccountCredit,
   releaseBulkBatch,
   getOwnPendingCheckoutSessionIds,
+  getStalePendingCheckoutSessionIds,
   type Registration,
 } from "@/lib/supabase";
 import { newGymNotes } from "@/lib/new-gym-server";
@@ -1174,29 +1175,49 @@ export async function expireAbandonedPackage(packageId: string): Promise<void> {
  * finalizePaidCheckoutSession's package_enrollment branch, since
  * client_reference_id means something different for each.
  */
-// A client starting a new booking has left any checkout they opened before
-// (backed out of Stripe, closed the tab). Until Stripe's 30-minute expiry,
-// that unpaid booking would still count against the same slot, and they'd
-// be told their own session was "no longer available." End those first, the
-// same way api/checkout/release does. Never throws: a Stripe hiccup just
-// leaves things as they were.
-export async function releaseOwnOpenCheckouts(email: string, phone: string): Promise<void> {
+// End an unpaid Stripe checkout now, the same way api/checkout/release
+// does: Stripe expires it (the page can no longer be paid) and the booking
+// goes through the normal abandonment path. A paid or mid-payment checkout
+// is left alone (Stripe refuses to expire one being paid), so this can
+// never take a spot from someone who actually paid. Returns true only if
+// the hold is gone. Never throws.
+async function endUnpaidCheckout(id: string): Promise<boolean> {
   try {
-    const ids = await getOwnPendingCheckoutSessionIds(email, phone);
-    if (ids.length === 0) return;
     const stripe = getStripe();
-    for (const id of ids) {
-      try {
-        let session = await stripe.checkout.sessions.retrieve(id);
-        if (session.payment_status === "paid" || session.status === "complete") continue;
-        if (session.status === "open") session = await stripe.checkout.sessions.expire(id);
-        if (session.status === "expired") await expireAbandonedCheckoutSession(session);
-      } catch (err) {
-        console.error(`Could not release earlier checkout ${id}:`, err);
-      }
+    let session = await stripe.checkout.sessions.retrieve(id);
+    if (session.payment_status === "paid" || session.status === "complete") return false;
+    if (session.status === "open") session = await stripe.checkout.sessions.expire(id);
+    if (session.status === "expired") {
+      await expireAbandonedCheckoutSession(session);
+      return true;
     }
   } catch (err) {
+    console.error(`Could not end checkout ${id}:`, err);
+  }
+  return false;
+}
+
+// A client starting a new booking has left any checkout they opened before
+// (backed out of Stripe, closed the tab). That unpaid booking would still
+// hold the same slot, and they'd be told their own session "may have just
+// been booked." End those first.
+export async function releaseOwnOpenCheckouts(email: string, phone: string): Promise<void> {
+  try {
+    for (const id of await getOwnPendingCheckoutSessionIds(email, phone)) await endUnpaidCheckout(id);
+  } catch (err) {
     console.error("releaseOwnOpenCheckouts failed:", err);
+  }
+}
+
+// Nobody gets more than 5 minutes on the Stripe page while holding a spot
+// (see PENDING_PAYMENT_GRACE_MS). Run before every booking attempt: once a
+// hold has run out, its checkout is ended so that page can't be paid for a
+// spot someone else is about to take.
+export async function expireStaleCheckouts(): Promise<void> {
+  try {
+    for (const id of await getStalePendingCheckoutSessionIds()) await endUnpaidCheckout(id);
+  } catch (err) {
+    console.error("expireStaleCheckouts failed:", err);
   }
 }
 

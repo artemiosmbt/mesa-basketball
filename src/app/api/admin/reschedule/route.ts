@@ -10,7 +10,7 @@ import { sendRescheduleNotification } from "@/lib/email";
 import { sendSMS, sendAdminSMS, formatDateWithDay, resolveLocationName } from "@/lib/sms";
 import { getWeeklySchedule } from "@/lib/sheets";
 import { addAccountCredit, deductAccountCredit, setAppliedAccountCredit, addReferralCredit, addRegistration, cancelRegistration, logLateFeeEvent, logRegistrationTopupCharge, getPackageById, countPackageSessionsUsed, setPackageSessions, checkGroupSessionCapacity, updateRegistrationsPricing, claimBulkBatch, releaseBulkBatch } from "@/lib/supabase";
-import { isLateAction, resolveOffSessionPaymentSource, chargeSavedCardOffSession, issueStripeRefund, computeBulkWeeklySettlement, fullPriceForWeeklyRow, rescheduleDiscountPct } from "@/lib/booking-finalize";
+import { isLateAction, resolveOffSessionPaymentSource, chargeSavedCardOffSession, issueStripeRefund, computeBulkWeeklySettlement, fullPriceForWeeklyRow, rescheduleDiscountPct, expireStaleCheckouts } from "@/lib/booking-finalize";
 import { calcServiceFee, serviceFeeLabel, fmtMoney, calcPrivatePrice, fullPriceForType, getTrainerTier, effectiveSessionPrice } from "@/lib/pricing";
 import { notifyTrainerOfCancellation, notifyTrainerOfReschedule, notifyTrainerOfNewBooking } from "@/lib/trainer-notify";
 import { newGymNotes } from "@/lib/new-gym-server";
@@ -253,6 +253,7 @@ export async function POST(req: NextRequest) {
       && (reg.booked_group || undefined) === (newSessionLabel || undefined)
       && (reg.booked_trainer || undefined) === (resolvedTrainer || undefined);
     if (!isSameWeeklySlotAsBefore) {
+      await expireStaleCheckouts();
       const { available } = await checkGroupSessionCapacity(
         bookedDate, bookedStartTime, newSessionLabel, weeklyMatch.maxSpots, resolvedTrainer || "Artemios Gavalas"
       );
