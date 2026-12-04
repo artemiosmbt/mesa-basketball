@@ -122,7 +122,7 @@ export default function CampPromoPopup() {
             <p className="inline-flex items-center gap-1.5 rounded-full bg-sky-100/90 px-3 py-0.5 text-[11px] font-bold uppercase tracking-wider text-sky-900 ring-1 ring-white/60">
               <span aria-hidden>❄️</span> Winter Break <span aria-hidden>⛄</span>
             </p>
-            <h2 id="camp-promo-title" className="mt-2 font-[family-name:var(--font-oswald)] text-2xl font-bold leading-tight tracking-wide text-white drop-shadow sm:text-3xl">{promo.name}</h2>
+            <h2 id="camp-promo-title" className="mt-2 font-[family-name:var(--font-fira-cond)] text-[1.6rem] font-extrabold uppercase leading-tight tracking-wide text-white drop-shadow sm:text-[1.85rem]">{promo.name}</h2>
             <p className="mt-1 text-sm font-semibold text-sky-50">{promo.dates} &bull; {promo.location}</p>
 
             <div className="mt-4 rounded-xl bg-blue-950/55 px-3 py-3 ring-1 ring-sky-200/40">
@@ -161,7 +161,7 @@ export default function CampPromoPopup() {
             >
               Reserve a spot
             </a>
-            <p className="mt-2 text-[11px] font-semibold text-sky-50/90">Limited spots{promo.fullCampOnly ? " · full camp registration" : ""}</p>
+            <p className="mt-2 text-[11px] font-semibold uppercase tracking-wide text-sky-50/90">Limited spots{promo.fullCampOnly ? " · full camp registration" : ""}</p>
           </div>
         </div>
       </div>
