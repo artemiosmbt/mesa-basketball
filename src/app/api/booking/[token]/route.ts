@@ -904,7 +904,7 @@ export async function PUT(
     return NextResponse.json({ error: "Camp registrations can't be rescheduled." }, { status: 400 });
   }
 
-  // Same 5-minute rule as a new booking (see expireStaleCheckouts).
+  // Same 3-minute rule as a new booking (see expireStaleCheckouts).
   await expireStaleCheckouts();
 
   const body = await req.json();

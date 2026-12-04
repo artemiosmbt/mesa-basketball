@@ -236,7 +236,7 @@ export async function POST(req: NextRequest) {
 
     // Trying again after backing out of Stripe: end their own earlier unpaid
     // checkout first, so it can't block the very slot they're re-booking.
-    // And end anyone's checkout that has used up its 5 minutes, so that page
+    // And end anyone's checkout that has used up its 3 minutes, so that page
     // can't be paid for a spot this booking may now take.
     await Promise.all([releaseOwnOpenCheckouts(String(email), String(phone)), expireStaleCheckouts()]);
 

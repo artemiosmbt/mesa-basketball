@@ -1209,7 +1209,7 @@ export async function releaseOwnOpenCheckouts(email: string, phone: string): Pro
   }
 }
 
-// Nobody gets more than 5 minutes on the Stripe page while holding a spot
+// Nobody gets more than 3 minutes on the Stripe page while holding a spot
 // (see PENDING_PAYMENT_GRACE_MS). Run before every booking attempt: once a
 // hold has run out, its checkout is ended so that page can't be paid for a
 // spot someone else is about to take.
