@@ -93,7 +93,7 @@ body {
   to { transform: translateX(-50%); }
 }
 .coach-home-track {
-  animation: coach-home-scroll 40s linear infinite;
+  animation: coach-home-scroll 55s linear infinite;
 }
 .coach-home-ticker:hover .coach-home-track {
   animation-play-state: paused;
