@@ -10,17 +10,17 @@ import { campPromoGate, whenCampPromoClear } from "@/lib/camp-promo-gate";
 // nav bar, on every public page, until his last session on the calendar ends
 // (Dec 31, 7–8 PM private slot → hidden from 8 PM ET). After that it renders
 // nothing and can be deleted. Each time the start of the message reaches the
-// left edge it sits still for 3 seconds so it can be read, then scrolls one
+// left edge it sits still for 2 seconds so it can be read, then scrolls one
 // message-length and holds again. The very first hold only begins once the
 // holiday camp popup is closed (or isn't showing), so it isn't spent behind it.
 const ENDS_AT = Date.parse("2026-12-31T20:00:00-05:00");
-const MESSAGE = "Coach Artemios is back home Dec 20–31 running sessions and the Holiday Skills Camp (Dec 28–30) · Sign up now";
+const MESSAGE = "Coach Artemios is back home Dec 20–31 running sessions along with the Holiday Skills Camp (Dec 28–30) · Sign up now";
 
 // Pages with the white nav (LandingNav / AboutNav) show the bar under it;
 // every other public page shows it at the very top (layout.tsx).
 const NAV_PAGES = [/^\/$/, /^\/schedule/, /^\/about/, /^\/privacy-policy/, /^\/terms/, /^\/virtual-training\/?$/];
 // Staff tools, unlisted team pages, payment returns, account recovery and shared links: no bar.
-const HOLD_MS = 3000;
+const HOLD_MS = 2000;
 const SPEED_PX_PER_S = 70;
 // If the popup's check never answers, don't hold the bar still forever (an
 // open popup always waits for its X).
