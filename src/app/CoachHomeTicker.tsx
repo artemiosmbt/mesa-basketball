@@ -14,7 +14,7 @@ import { campPromoGate, whenCampPromoClear } from "@/lib/camp-promo-gate";
 // message-length and holds again. The very first hold only begins once the
 // holiday camp popup is closed (or isn't showing), so it isn't spent behind it.
 const ENDS_AT = Date.parse("2026-12-31T20:00:00-05:00");
-const MESSAGE = "Coach Artemios is back home Dec 20–31 running sessions along with the Holiday Skills Camp (Dec 28–30) · Sign up now";
+const MESSAGE = "Coach Artemios is back home running sessions December 20–31 along with the Holiday Skills Camp (Dec 28–30) · Sign up now";
 
 // Pages with the white nav (LandingNav / AboutNav) show the bar under it;
 // every other public page shows it at the very top (layout.tsx).
