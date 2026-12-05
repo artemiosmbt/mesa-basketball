@@ -12,6 +12,8 @@ export function setCampPromoGate(next: GateState) {
   listeners.forEach((l) => l(state));
 }
 
+export const campPromoGate = () => state;
+
 /** Calls `fn` once the popup isn't blocking the page (immediately if it already isn't). Returns an unsubscribe. */
 export function whenCampPromoClear(fn: () => void): () => void {
   if (state === "clear") { fn(); return () => {}; }

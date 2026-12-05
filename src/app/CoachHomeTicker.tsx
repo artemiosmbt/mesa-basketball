@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { whenCampPromoClear } from "@/lib/camp-promo-gate";
+import { campPromoGate, whenCampPromoClear } from "@/lib/camp-promo-gate";
 
 // One-time announcement (added 2026-12-05): Artemios is home running sessions
 // Dec 20–31. A slim red bar that scrolls right-to-left just under the white
@@ -20,7 +20,8 @@ const MESSAGE = "Coach Artemios is back home Dec 20–31 running sessions and th
 const NAV_PAGES = [/^\/$/, /^\/schedule/, /^\/about/, /^\/privacy-policy/, /^\/terms/, /^\/virtual-training\/?$/];
 // Staff tools, unlisted team pages, payment returns, account recovery and shared links: no bar.
 const HOLD_MS = 3000;
-// If the popup's check hangs, don't hold the bar still forever.
+// If the popup's check never answers, don't hold the bar still forever (an
+// open popup always waits for its X).
 const GATE_TIMEOUT_MS = 8000;
 const SKIP = [/^\/admin/, /^\/stpauls-practices/, /^\/w\//, /^\/booking-confirmed/, /^\/reset-password/, /^\/forgot-password/, /^\/auth/, /^\/virtual-training\/portal/];
 
@@ -43,7 +44,7 @@ export default function CoachHomeTicker({ placement = "nav" }: { placement?: "na
     let started = false;
     const start = () => { if (started) return; started = true; hold = setTimeout(() => setMoving(true), HOLD_MS); };
     const off = whenCampPromoClear(start);
-    const fallback = setTimeout(start, GATE_TIMEOUT_MS);
+    const fallback = setTimeout(() => { if (campPromoGate() === "pending") start(); }, GATE_TIMEOUT_MS);
     return () => { off(); clearTimeout(fallback); if (hold) clearTimeout(hold); };
   }, [live]);
 
