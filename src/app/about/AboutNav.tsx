@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
+import CoachHomeTicker from "@/app/CoachHomeTicker";
 import { useRouter, usePathname } from "next/navigation";
 import { authClient, resolveAuthRole } from "@/lib/auth";
 
@@ -33,6 +34,7 @@ export default function AboutNav() {
   }
 
   return (
+    <>
     <nav className="sticky top-0 z-50 border-b border-gray-200 bg-white/95 backdrop-blur">
       <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-3">
         <Link href="/" className="flex items-center gap-2 text-lg font-bold text-mesa-dark -ml-5 md:ml-0">
@@ -161,5 +163,7 @@ export default function AboutNav() {
         </div>
       )}
     </nav>
+    <CoachHomeTicker />
+    </>
   );
 }

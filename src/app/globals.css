@@ -84,3 +84,20 @@ body {
 .candy-stripe-thin {
   background: repeating-linear-gradient(45deg, #dc2626 0 5px, #f8fafc 5px 10px);
 }
+
+/* Coach-home announcement bar (CoachHomeTicker.tsx): two identical halves, so
+   sliding the track left by half loops seamlessly. Pauses on hover; holds
+   still for visitors who ask for reduced motion. */
+@keyframes coach-home-scroll {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+.coach-home-track {
+  animation: coach-home-scroll 40s linear infinite;
+}
+.coach-home-ticker:hover .coach-home-track {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+  .coach-home-track { animation: none; }
+}

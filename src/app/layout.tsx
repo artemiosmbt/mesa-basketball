@@ -3,6 +3,7 @@ import { Oswald, Fira_Sans_Condensed } from "next/font/google";
 import "./globals.css";
 import { AppInstallBanner, AppInstallDesktopPopup } from "./AppInstall";
 import CampPromoPopup from "./CampPromoPopup";
+import CoachHomeTicker from "./CoachHomeTicker";
 
 const oswald = Oswald({
   subsets: ["latin"],
@@ -74,6 +75,7 @@ export default function RootLayout({
         <meta name="color-scheme" content="light" />
       </head>
       <body className={`${oswald.variable} ${firaCond.variable} antialiased`}>
+        <CoachHomeTicker placement="top" />
         {children}
         <AppInstallBanner />
         <AppInstallDesktopPopup />
