@@ -13,7 +13,7 @@ import { whenCampPromoClear } from "@/lib/camp-promo-gate";
 // starts scrolling, and that count only begins once the holiday camp popup is
 // closed (or isn't showing), so the hold isn't spent behind the popup.
 const ENDS_AT = Date.parse("2026-12-31T20:00:00-05:00");
-const MESSAGE = "Coach Artemios is back home running sessions Dec 20–31 · Spots are limited, sign up now";
+const MESSAGE = "Coach Artemios is back home Dec 20–31 running sessions and the Holiday Skills Camp (Dec 28–30) · Sign up now";
 
 // Pages with the white nav (LandingNav / AboutNav) show the bar under it;
 // every other public page shows it at the very top (layout.tsx).
