@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
+import { setCampPromoGate } from "@/lib/camp-promo-gate";
 
 // Holiday camp popup: shown once per visit (new tab or a fresh visit to the
 // site, signed in or not) until the camp's first session starts. Visitors
@@ -53,20 +54,22 @@ export default function CampPromoPopup() {
   const storageKey = promo ? `mesa_camp_promo_seen:${promo.name}:${promo.startsAt}` : "";
 
   useEffect(() => {
-    if (skip) return;
+    if (skip) { setCampPromoGate("clear"); return; }
     let cancelled = false;
     fetch("/api/camp-promo")
       .then((r) => r.json())
       .then((d) => {
         const p = d?.promo as Promo | null;
-        if (cancelled || !p || Date.parse(p.startsAt) <= Date.now()) return;
+        if (cancelled) return;
+        if (!p || Date.parse(p.startsAt) <= Date.now()) { setCampPromoGate("clear"); return; }
         try {
-          if (sessionStorage.getItem(`mesa_camp_promo_seen:${p.name}:${p.startsAt}`)) return;
+          if (sessionStorage.getItem(`mesa_camp_promo_seen:${p.name}:${p.startsAt}`)) { setCampPromoGate("clear"); return; }
         } catch {}
         setPromo(p);
         setOpen(true);
+        setCampPromoGate("open");
       })
-      .catch(() => {});
+      .catch(() => setCampPromoGate("clear"));
     return () => { cancelled = true; };
     // Once per page load; client-side navigation keeps the same visit.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -84,6 +87,7 @@ export default function CampPromoPopup() {
   function close() {
     try { sessionStorage.setItem(storageKey, "1"); } catch {}
     setOpen(false);
+    setCampPromoGate("clear");
   }
 
   if (!open || !promo || skip) return null;

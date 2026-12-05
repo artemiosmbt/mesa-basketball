@@ -87,17 +87,18 @@ body {
 
 /* Coach-home announcement bar (CoachHomeTicker.tsx): two identical halves, so
    sliding the track left by half loops seamlessly. Pauses on hover; holds
-   still for visitors who ask for reduced motion. */
+   still for visitors who ask for reduced motion. Scrolling starts only once
+   the component adds .coach-home-moving (after its 3-second hold). */
 @keyframes coach-home-scroll {
   from { transform: translateX(0); }
   to { transform: translateX(-50%); }
 }
-.coach-home-track {
+.coach-home-track.coach-home-moving {
   animation: coach-home-scroll 55s linear infinite;
 }
 .coach-home-ticker:hover .coach-home-track {
   animation-play-state: paused;
 }
 @media (prefers-reduced-motion: reduce) {
-  .coach-home-track { animation: none; }
+  .coach-home-track.coach-home-moving { animation: none; }
 }

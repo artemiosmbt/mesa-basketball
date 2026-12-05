@@ -3,12 +3,15 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { whenCampPromoClear } from "@/lib/camp-promo-gate";
 
 // One-time announcement (added 2026-12-05): Artemios is home running sessions
 // Dec 20–31. A slim red bar that scrolls right-to-left just under the white
 // nav bar, on every public page, until his last session on the calendar ends
 // (Dec 31, 7–8 PM private slot → hidden from 8 PM ET). After that it renders
-// nothing and can be deleted.
+// nothing and can be deleted. The message sits still for 3 seconds before it
+// starts scrolling, and that count only begins once the holiday camp popup is
+// closed (or isn't showing), so the hold isn't spent behind the popup.
 const ENDS_AT = Date.parse("2026-12-31T20:00:00-05:00");
 const MESSAGE = "Coach Artemios is back home running sessions Dec 20–31 · Spots are limited, sign up now";
 
@@ -16,11 +19,15 @@ const MESSAGE = "Coach Artemios is back home running sessions Dec 20–31 · Spo
 // every other public page shows it at the very top (layout.tsx).
 const NAV_PAGES = [/^\/$/, /^\/schedule/, /^\/about/, /^\/privacy-policy/, /^\/terms/, /^\/virtual-training\/?$/];
 // Staff tools, unlisted team pages, payment returns, account recovery and shared links: no bar.
+const HOLD_MS = 3000;
+// If the popup's check hangs, don't hold the bar still forever.
+const GATE_TIMEOUT_MS = 8000;
 const SKIP = [/^\/admin/, /^\/stpauls-practices/, /^\/w\//, /^\/booking-confirmed/, /^\/reset-password/, /^\/forgot-password/, /^\/auth/, /^\/virtual-training\/portal/];
 
 export default function CoachHomeTicker({ placement = "nav" }: { placement?: "nav" | "top" }) {
   const pathname = usePathname() || "";
   const [live, setLive] = useState(false);
+  const [moving, setMoving] = useState(false);
 
   useEffect(() => {
     const left = ENDS_AT - Date.now();
@@ -29,6 +36,16 @@ export default function CoachHomeTicker({ placement = "nav" }: { placement?: "na
     const t = setTimeout(() => setLive(false), Math.min(left, 2 ** 31 - 1));
     return () => clearTimeout(t);
   }, []);
+
+  useEffect(() => {
+    if (!live) return;
+    let hold: ReturnType<typeof setTimeout> | undefined;
+    let started = false;
+    const start = () => { if (started) return; started = true; hold = setTimeout(() => setMoving(true), HOLD_MS); };
+    const off = whenCampPromoClear(start);
+    const fallback = setTimeout(start, GATE_TIMEOUT_MS);
+    return () => { off(); clearTimeout(fallback); if (hold) clearTimeout(hold); };
+  }, [live]);
 
   if (!live || SKIP.some((re) => re.test(pathname))) return null;
   const onNavPage = NAV_PAGES.some((re) => re.test(pathname));
@@ -42,7 +59,7 @@ export default function CoachHomeTicker({ placement = "nav" }: { placement?: "na
   );
   return (
     <Link href="/schedule" aria-label={MESSAGE} className="coach-home-ticker group block overflow-hidden bg-red-700 text-white hover:bg-red-800 border-b border-red-900/40">
-      <div className="coach-home-track flex w-max py-1.5 text-xs sm:text-sm font-semibold uppercase tracking-wider" aria-hidden>
+      <div className={`coach-home-track${moving ? " coach-home-moving" : ""} flex w-max py-1.5 text-xs sm:text-sm font-semibold uppercase tracking-wider`} aria-hidden>
         {item}{item}{item}{item}
         {item}{item}{item}{item}
       </div>
