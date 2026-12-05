@@ -43,7 +43,9 @@ function parts(ms: number) {
   return { days: Math.floor(s / 86400), hours: Math.floor((s % 86400) / 3600), mins: Math.floor((s % 3600) / 60), secs: s % 60 };
 }
 
-export default function CampPromoPopup() {
+// `initial` is the popup data the server sent with the page (layout.tsx), so it
+// opens as soon as the page is interactive; without it, it asks api/camp-promo.
+export default function CampPromoPopup({ initial = null }: { initial?: Promo | null }) {
   const pathname = usePathname();
   const [promo, setPromo] = useState<Promo | null>(null);
   const [open, setOpen] = useState(false);
@@ -56,10 +58,8 @@ export default function CampPromoPopup() {
   useEffect(() => {
     if (skip) { setCampPromoGate("clear"); return; }
     let cancelled = false;
-    fetch("/api/camp-promo")
-      .then((r) => r.json())
-      .then((d) => {
-        const p = d?.promo as Promo | null;
+    (initial ? Promise.resolve(initial) : fetch("/api/camp-promo").then((r) => r.json()).then((d) => d?.promo as Promo | null))
+      .then((p) => {
         if (cancelled) return;
         if (!p || Date.parse(p.startsAt) <= Date.now()) { setCampPromoGate("clear"); return; }
         try {

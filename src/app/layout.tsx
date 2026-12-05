@@ -4,6 +4,7 @@ import "./globals.css";
 import { AppInstallBanner, AppInstallDesktopPopup } from "./AppInstall";
 import CampPromoPopup from "./CampPromoPopup";
 import CoachHomeTicker from "./CoachHomeTicker";
+import { getCampPromo } from "@/lib/camp-promo";
 
 const oswald = Oswald({
   subsets: ["latin"],
@@ -64,11 +65,13 @@ export const metadata: Metadata = {
   },
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // Sent with the page so the holiday camp popup opens without waiting on a second request.
+  const campPromo = await getCampPromo().catch(() => null);
   return (
     <html lang="en">
       <head>
@@ -79,7 +82,7 @@ export default function RootLayout({
         {children}
         <AppInstallBanner />
         <AppInstallDesktopPopup />
-        <CampPromoPopup />
+        <CampPromoPopup initial={campPromo} />
       </body>
     </html>
   );
