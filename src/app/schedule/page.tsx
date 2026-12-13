@@ -1886,7 +1886,7 @@ export default function Home() {
         goToCheckout(data.checkoutUrl);
         return;
       } else {
-        setPkgResult({ success: true, message: `You're enrolled! Check your email for details. Book your ${pkgModal.packageType} private sessions through ${pkgLastDayLabel} and we'll track them automatically.${referralNote(!!data.referralApplied, pkgReferralCode)}` });
+        setPkgResult({ success: true, message: `You're enrolled! Check your email for details. Book your ${pkgModal.packageType} private sessions through ${pkgLastDayLabel} and we'll track them automatically — you can see your sessions and days left anytime in My Bookings.${referralNote(!!data.referralApplied, pkgReferralCode)}` });
         setPkgSubmitting(false);
       }
     } catch {

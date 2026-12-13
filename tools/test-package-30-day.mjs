@@ -71,6 +71,12 @@ mock.module("@supabase/supabase-js", { namedExports: { createClient: () => ({ fr
 const adminTexts = [];
 mock.module("@/lib/sms", { namedExports: { sendAdminSMS: async (m) => { adminTexts.push(m); }, sendSMS: async () => {}, formatDateWithDay: (d) => d } });
 
+const reminders = [];
+mock.module("@/lib/email", { namedExports: { sendPackageReminder: async (d) => { reminders.push(d); } } });
+mock.module("@/lib/auth", { namedExports: { verifyCronSecret: () => true, TRAINER_ACCOUNTS: [] } });
+const stripeSessions = {};
+mock.module("@/lib/stripe", { namedExports: { getStripe: () => ({ checkout: { sessions: { retrieve: async (id) => stripeSessions[id] } } }) } });
+
 const W = await import("../src/lib/package-window.ts");
 const S = await import("../src/lib/supabase.ts");
 const { allocatePackageCoverage } = await import("../src/lib/package-coverage.ts");
@@ -323,4 +329,59 @@ test("the account shows the package with sessions left first", async () => {
   reset();
   pkg({ month_year: "2026-10" }); // ended
   assert.equal(await S.getCurrentPackage(EMAIL), null);
+});
+
+// ---- reminder email: 3 days before the last day ---------------------------------
+test("reminder goes 3 days before each package's own last day, only with sessions left", async () => {
+  reset(); reminders.length = 0;
+  const today = W.etTodayYmd();
+  const lastIn3 = W.addDaysYmd(today, 3);
+  const due = pkg({ starts_on: W.addDaysYmd(lastIn3, -30), expires_on: lastIn3 });
+  const notYet = pkg({ email: "b@example.com", starts_on: W.addDaysYmd(today, -10), expires_on: W.addDaysYmd(today, 20) });
+  const usedUp = pkg({ email: "c@example.com", starts_on: W.addDaysYmd(lastIn3, -30), expires_on: lastIn3, sessions_used: 0 });
+  for (let i = 0; i < 4; i++) reg({ email: "c@example.com", package_id: usedUp.id });
+  // A calendar-month package whose month ends in 3 days gets it too.
+  const monthEndsIn3 = lastIn3.endsWith(W.packageLastDay({ month_year: lastIn3.slice(0, 7) }).slice(8)) ? pkg({ email: "d@example.com", month_year: lastIn3.slice(0, 7) }) : null;
+  const { GET } = await import("../src/app/api/cron/package-reminders/route.ts");
+  const res = await GET({ headers: new Headers() });
+  const body = await res.json();
+  const to = reminders.map((r) => r.email).sort();
+  assert.ok(to.includes(EMAIL), "the 30-day package due in 3 days");
+  assert.ok(!to.includes("b@example.com"), "not yet");
+  assert.ok(!to.includes("c@example.com"), "used up — no reminder");
+  if (monthEndsIn3) assert.ok(to.includes("d@example.com"));
+  assert.equal(body.sent, reminders.length);
+  assert.equal(due.reminder_sent, true);
+  // Running again sends nothing twice.
+  reminders.length = 0;
+  await GET({ headers: new Headers() });
+  assert.equal(reminders.length, 0);
+  void notYet;
+});
+
+// ---- the green screen after paying ---------------------------------------------
+test("payment-confirmed page gets the package's size and dates (no personal details)", async () => {
+  reset();
+  const p = pkg({ starts_on: "2026-12-13", expires_on: "2027-01-12", package_type: 8 });
+  stripeSessions.cs_1 = { client_reference_id: p.id, metadata: { purpose: "package_enrollment" } };
+  const { GET } = await import("../src/app/api/booking-confirmed-details/route.ts");
+  const res = await GET({ nextUrl: new URL("https://x/api?session_id=cs_1") });
+  const body = await res.json();
+  assert.deepEqual(body.package, { packageType: 8, rolling: true, monthYear: "2026-12", firstDay: "2026-12-13", lastDay: "2027-01-12", active: true });
+  assert.ok(!JSON.stringify(body).includes(EMAIL));
+});
+
+test("on Dec 28 the December packages (old rule) get their usual month-end reminder", async (t) => {
+  reset(); reminders.length = 0;
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-28T15:00:00Z") });
+  const dec = pkg({ month_year: "2026-12" });
+  const jan = pkg({ email: "jan@example.com", month_year: "2027-01" });
+  const thirtyDay = pkg({ email: "r@example.com", starts_on: "2026-12-01", expires_on: "2026-12-31" });
+  const { GET } = await import("../src/app/api/cron/package-reminders/route.ts");
+  await GET({ headers: new Headers() });
+  const to = reminders.map((r) => r.email).sort();
+  assert.deepEqual(to, [EMAIL, "r@example.com"].sort());
+  assert.equal(dec.reminder_sent, true);
+  assert.equal(jan.reminder_sent, false);
+  void thirtyDay;
 });

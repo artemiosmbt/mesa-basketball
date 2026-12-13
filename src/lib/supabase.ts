@@ -107,7 +107,7 @@ export async function addRegistration(data: {
   // any) to actually refund through Stripe.
   appliedAccountCredit?: number;
   // Set when this rescheduled session is still covered by the same monthly
-  // package that covered the old one (same month, still private) — $0,
+  // package that covered the old one (still inside its dates, still private) — $0,
   // no Stripe charge, just moving which date the package's slot applies to.
   packageId?: string;
 }): Promise<{ manageToken: string }> {
@@ -1737,8 +1737,8 @@ export async function syncPackageSessionsUsed(packageId: string, parentName: str
   }
 }
 
-// Every active package whose reminder hasn't gone out and that still has
-// sessions left; the cron decides which are 3 days from their last day.
+// Every active package whose reminder hasn't gone out; the cron decides
+// which are 3 days from their last day and still have sessions left.
 export async function getPackagesNeedingReminder(): Promise<MonthlyPackage[]> {
   const supabase = getSupabase();
   const { data, error } = await supabase
@@ -1747,7 +1747,7 @@ export async function getPackagesNeedingReminder(): Promise<MonthlyPackage[]> {
     .eq("status", "active")
     .eq("reminder_sent", false);
   if (error || !data) return [];
-  return (data as MonthlyPackage[]).filter((p) => p.sessions_used < p.package_type);
+  return data as MonthlyPackage[];
 }
 
 /**

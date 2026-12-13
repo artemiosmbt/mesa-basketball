@@ -428,6 +428,7 @@ export async function finalizeConfirmedPrivateBooking(params: FinalizePrivateBoo
 
   let packageSessionsRemaining: number | undefined;
   let packageType: number | undefined;
+  let packageLastDayLabel: string | undefined;
 
   // Wrapped like every other side effect below — a transient DB error here
   // must not abort the referral credit, email, SMS, and calendar sync that
@@ -448,6 +449,7 @@ export async function finalizeConfirmedPrivateBooking(params: FinalizePrivateBoo
         const used = await countPackageSessionsUsed(activePkg.id);
         await setPackageSessions(activePkg.id, used);
         packageSessionsRemaining = Math.max(0, activePkg.package_type - used);
+        packageLastDayLabel = formatYmdLong(packageLastDay(activePkg));
         packageType = activePkg.package_type;
       }
     }
@@ -493,6 +495,7 @@ export async function finalizeConfirmedPrivateBooking(params: FinalizePrivateBoo
       isFree: params.isFree,
       isFirstTime: params.isFirstTime,
       packageSessionsRemaining,
+      packageLastDayLabel,
       packageType,
       referralCode: params.referralCode,
       referredBy: params.privateReferrer?.name,
@@ -511,7 +514,7 @@ export async function finalizeConfirmedPrivateBooking(params: FinalizePrivateBoo
     const typeStr = isPrivateType ? "private session" : "session";
     const dateLine = `\n${formatDateWithDay(params.bookedDate)} | ${params.bookedStartTime}${params.bookedEndTime ? `-${params.bookedEndTime}` : ""}${params.bookedLocation ? `\nLocation: ${resolveLocationName(params.bookedLocation)}` : ""}`;
     const pkgNote = packageSessionsRemaining !== undefined
-      ? `\n${packageSessionsRemaining} session${packageSessionsRemaining !== 1 ? "s" : ""} remaining in your package.`
+      ? `\n${packageSessionsRemaining} session${packageSessionsRemaining !== 1 ? "s" : ""} remaining in your package${packageLastDayLabel ? ` (use by ${packageLastDayLabel})` : ""}.`
       : "";
     const privateTrainerLine = isPrivateType && params.bookedTrainer ? `\nTrainer: ${params.bookedTrainer}` : "";
     const creditLine = params.accountCreditApplied > 0 ? `\n$${fmtMoney(params.accountCreditApplied)} account credit applied.` : "";
@@ -931,6 +934,7 @@ export async function finalizeConfirmedPrivateSeriesBooking(params: FinalizePriv
   // number doesn't map cleanly onto a series spanning several packages.
   let packageSessionsRemaining: number | undefined;
   let packageType: number | undefined;
+  let packageLastDayLabel: string | undefined;
   if (isPrivateType) {
     try {
       const active = await getActivePackages(params.email);
@@ -945,6 +949,7 @@ export async function finalizeConfirmedPrivateSeriesBooking(params: FinalizePriv
       const notePkg = firstCovered ? packagesCoveringDate(touched, firstCovered.date)[0] : undefined;
       if (notePkg) {
         packageSessionsRemaining = Math.max(0, notePkg.package_type - (usedById.get(notePkg.id) ?? notePkg.sessions_used));
+        packageLastDayLabel = formatYmdLong(packageLastDay(notePkg));
         packageType = notePkg.package_type;
       }
     } catch (pkgErr) {
@@ -996,6 +1001,7 @@ export async function finalizeConfirmedPrivateSeriesBooking(params: FinalizePriv
       isFree: privateSessions[0]?.isFree ?? false,
       isFirstTime: params.isFirstTime,
       packageSessionsRemaining,
+      packageLastDayLabel,
       packageType,
       referralCode: params.referralCode,
       referredBy: params.privateReferrer?.name,
@@ -1017,7 +1023,7 @@ export async function finalizeConfirmedPrivateSeriesBooking(params: FinalizePriv
       `${formatDateWithDay(s.date)} | ${s.startTime}-${s.endTime}\nLocation: ${resolveLocationName(s.location)}${!allSameTrainer && s.trainer ? `\nTrainer: ${formatTrainerForDisplay(s.trainer)}` : ""}`
     ).join("\n");
     const pkgNote = packageSessionsRemaining !== undefined
-      ? `\n${packageSessionsRemaining} session${packageSessionsRemaining !== 1 ? "s" : ""} remaining in your package.`
+      ? `\n${packageSessionsRemaining} session${packageSessionsRemaining !== 1 ? "s" : ""} remaining in your package${packageLastDayLabel ? ` (use by ${packageLastDayLabel})` : ""}.`
       : "";
     const trainerLine = privateSessions[0]?.trainer && allSameTrainer ? `\nTrainer: ${formatTrainerForDisplay(privateSessions[0].trainer)}` : "";
     const creditLine = params.accountCreditApplied > 0 ? `\n$${fmtMoney(params.accountCreditApplied)} account credit applied.` : "";
@@ -2254,7 +2260,7 @@ export async function finalizePaidPackageEnrollment(
   if (smsConsent && pkg.phone) {
     const creditLine = appliedCredit > 0 ? `\n$${fmtMoney(appliedCredit)} account credit applied.` : "";
     const chargeLine = chargedToCard > 0 ? `\nCharged: $${fmtMoney(chargedToCard)}.` : "\nFully covered by account credit — no card was charged.";
-    await sendSMS(pkg.phone, `Mesa Basketball: Your ${pkg.package_type}-session package is confirmed${rolling ? `! It's good for ${PACKAGE_DAYS} days, through ${lastDay}.` : ` for ${monthLabel}!`} Total: $${fmtMoney(totalWithFee)}.${creditLine}${chargeLine}\nBook your private sessions at mesabasketballtraining.com/schedule and we'll track them automatically.\nReply STOP to opt out.`);
+    await sendSMS(pkg.phone, `Mesa Basketball: Your ${pkg.package_type}-session package is confirmed${rolling ? `! It's good for ${PACKAGE_DAYS} days, through ${lastDay}.` : ` for ${monthLabel}!`} Total: $${fmtMoney(totalWithFee)}.${creditLine}${chargeLine}\nBook your private sessions at mesabasketballtraining.com/schedule and we'll track them automatically. See sessions and days left anytime: mesabasketballtraining.com/my-bookings\nReply STOP to opt out.`);
   }
   const adminMoney = appliedCredit > 0
     ? `total $${fmtMoney(totalWithFee)} — $${fmtMoney(appliedCredit)} credit applied, $${fmtMoney(chargedToCard)} charged`

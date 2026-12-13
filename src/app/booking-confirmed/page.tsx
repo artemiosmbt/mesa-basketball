@@ -4,8 +4,10 @@ import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { forgetCheckout } from "@/lib/checkout-return";
+import { formatYmdLong, packageDaysLeft, packagePeriodLabel } from "@/lib/package-window";
 
 type CalSession = { date: string; startTime: string; endTime: string; location: string; title: string };
+type PackageInfo = { packageType: number; rolling: boolean; monthYear: string; firstDay: string; lastDay: string; active: boolean };
 
 function calDateStr(dateStr: string): string {
   if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr.replace(/-/g, "");
@@ -68,13 +70,14 @@ function BookingConfirmedContent() {
   const searchParams = useSearchParams();
   const sessionId = searchParams.get("session_id");
   const [calendarSessions, setCalendarSessions] = useState<CalSession[]>([]);
+  const [pkg, setPkg] = useState<PackageInfo | null>(null);
 
   useEffect(() => {
     forgetCheckout();
     if (!sessionId) return;
     fetch(`/api/booking-confirmed-details?session_id=${encodeURIComponent(sessionId)}`)
       .then((r) => r.json())
-      .then((d) => setCalendarSessions(d.sessions || []))
+      .then((d) => { setCalendarSessions(d.sessions || []); setPkg(d.package || null); })
       .catch(() => {});
   }, [sessionId]);
 
@@ -85,9 +88,27 @@ function BookingConfirmedContent() {
         <h1 className="font-[family-name:var(--font-fira-cond)] text-3xl font-black tracking-wide mb-4">
           PAYMENT RECEIVED
         </h1>
-        <p className="text-brown-300 leading-relaxed mb-2">
-          Your session is confirmed. You&apos;ll get a confirmation email and text shortly with all the details.
-        </p>
+        {pkg ? (() => {
+          const win = { month_year: pkg.monthYear, starts_on: pkg.rolling ? pkg.firstDay : null, expires_on: pkg.rolling ? pkg.lastDay : null };
+          const daysLeft = packageDaysLeft(win);
+          return (
+            <>
+              <p className="text-brown-300 leading-relaxed mb-4">
+                Your {pkg.packageType}-session package is {pkg.active ? "active" : "being confirmed"}. You&apos;ll get a confirmation email and text shortly with all the details.
+              </p>
+              <div className="rounded-xl border border-mesa-accent/50 bg-mesa-accent/10 px-5 py-4 mb-2">
+                <p className="text-xs font-semibold uppercase tracking-widest text-mesa-accent">{pkg.rolling ? "Good for 30 days" : packagePeriodLabel(win)}</p>
+                <p className="mt-1 text-lg font-bold">Use your {pkg.packageType} sessions by {formatYmdLong(pkg.lastDay)}</p>
+                <p className="mt-1 text-sm text-brown-300">{daysLeft} day{daysLeft !== 1 ? "s" : ""} left · unused sessions expire after that</p>
+                <p className="mt-3 text-xs text-brown-400">You can check how many sessions and days you have left anytime in My Bookings.</p>
+              </div>
+            </>
+          );
+        })() : (
+          <p className="text-brown-300 leading-relaxed mb-2">
+            Your session is confirmed. You&apos;ll get a confirmation email and text shortly with all the details.
+          </p>
+        )}
         {!sessionId && (
           <p className="text-brown-500 text-sm mb-6">
             If you don&apos;t see a confirmation in a few minutes, contact us and we&apos;ll sort it out.
@@ -116,8 +137,13 @@ function BookingConfirmedContent() {
         )}
         <div className="mt-8 flex flex-col gap-3 items-center">
           <Link href="/my-bookings" className="rounded-lg bg-mesa-accent px-8 py-3 font-semibold text-white hover:bg-yellow-600 transition">
-            View My Bookings
+            {pkg ? "See My Package in My Bookings" : "View My Bookings"}
           </Link>
+          {pkg && (
+            <Link href="/schedule" className="rounded-lg border border-mesa-accent px-8 py-3 font-semibold text-mesa-accent hover:bg-mesa-accent/10 transition">
+              Book Your Sessions
+            </Link>
+          )}
           <Link href="/" className="text-sm text-brown-400 hover:text-white transition">
             Back to Home
           </Link>

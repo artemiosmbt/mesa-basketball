@@ -1,11 +1,12 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import { authClient } from "@/lib/auth";
 import { fmtMoney, packagePrice, calcServiceFee, normalizeTrainerTier, REFERRAL_CREDIT_SESSION_PRICE } from "@/lib/pricing";
 import { REFERRAL_PROGRAM_ENABLED, REFERRAL_CREDIT_REDEMPTION_ENABLED } from "@/lib/feature-flags";
 import { etWallClockToMs, parseTimeOfDay } from "@/lib/et-time";
-import { PACKAGE_DAYS, formatYmdLong, packageLastDay, packagePeriodLabel, packageCountdownText, packageDaysLeft } from "@/lib/package-window";
+import { PACKAGE_DAYS, formatYmdLong, formatYmdShort, packageFirstDay, packageLastDay, packagePeriodLabel, packageCountdownText, packageDaysLeft, etTodayYmd } from "@/lib/package-window";
 
 const LOCATION_NAMES: Record<string, string> = {
   "St. Pauls": "St. Paul's Cathedral",
@@ -223,6 +224,28 @@ export default function MyBookings() {
           </div>
         )}
 
+        {/* Package at a glance, first thing on the page: sessions and days left. */}
+        {bookings !== null && activePackage && (() => {
+          const win = { month_year: activePackage.monthYear, starts_on: activePackage.rolling ? activePackage.firstDay : null, expires_on: activePackage.rolling ? activePackage.lastDay : null };
+          const remaining = Math.max(0, activePackage.packageType - activePackage.sessionsUsed);
+          const daysLeft = packageDaysLeft(win);
+          const lastDay = formatYmdLong(packageLastDay(win));
+          const notStarted = packageFirstDay(win) > etTodayYmd();
+          return (
+            <div className={`mt-6 rounded-2xl border px-5 py-4 ${!notStarted && remaining > 0 && daysLeft <= 3 ? "border-yellow-500/60 bg-yellow-500/10" : "border-mesa-accent/50 bg-mesa-accent/10"}`}>
+              <p className="text-xs font-semibold uppercase tracking-widest text-mesa-accent">Your {activePackage.packageType}-session package</p>
+              <p className="mt-1 text-lg font-bold">
+                {remaining} session{remaining !== 1 ? "s" : ""} left
+                {notStarted ? ` · starts ${formatYmdLong(packageFirstDay(win))}` : ` · ${daysLeft} day${daysLeft !== 1 ? "s" : ""} left`}
+              </p>
+              <p className="mt-0.5 text-sm text-brown-300">
+                {remaining > 0 ? `Use them by ${lastDay} — unused sessions expire after that.` : "All sessions used — you can buy a new package on the schedule page whenever you're ready."}
+                {remaining > 0 && <> <Link href="/schedule" className="font-semibold text-mesa-accent hover:text-yellow-300">Book a session &rarr;</Link></>}
+              </p>
+            </div>
+          );
+        })()}
+
         {bookings !== null && (
           <div className="mt-8 md:grid md:grid-cols-3 md:gap-8 md:items-start">
 
@@ -285,10 +308,10 @@ export default function MyBookings() {
                   // or 30 days from purchase); fall back to its month for a
                   // response from before that field existed.
                   const win = { month_year: activePackage.monthYear, starts_on: activePackage.rolling ? activePackage.firstDay : null, expires_on: activePackage.rolling ? activePackage.lastDay : null };
-                  const expiry = formatYmdLong(packageLastDay(win));
                   const monthLabel = activePackage.rolling ? `${PACKAGE_DAYS}-day package` : packagePeriodLabel(win);
                   const countdown = packageCountdownText(win);
                   const daysLeft = packageDaysLeft(win);
+                  const notStarted = packageFirstDay(win) > etTodayYmd();
                   return (
                     <div className="rounded-2xl bg-brown-900 p-5">
                       <h2 className="text-sm font-bold uppercase tracking-widest text-mesa-accent mb-3">Package</h2>
@@ -298,7 +321,19 @@ export default function MyBookings() {
                           <p className="text-3xl font-bold text-mesa-accent">{remaining}</p>
                           <p className="text-xs text-brown-400">session{remaining !== 1 ? "s" : ""} remaining</p>
                         </div>
-                        <p className="text-xs text-brown-500">{activePackage.sessionsUsed} used</p>
+                        <div className="text-right">
+                          {notStarted ? (
+                            <>
+                              <p className="text-sm font-bold text-brown-200">Starts {formatYmdShort(packageFirstDay(win))}</p>
+                              <p className="text-xs text-brown-400">{activePackage.sessionsUsed} used</p>
+                            </>
+                          ) : (
+                            <>
+                              <p className={`text-3xl font-bold ${daysLeft <= 3 ? "text-yellow-400" : "text-mesa-accent"}`}>{daysLeft}</p>
+                              <p className="text-xs text-brown-400">day{daysLeft !== 1 ? "s" : ""} left</p>
+                            </>
+                          )}
+                        </div>
                       </div>
                       <div className="h-2 rounded-full bg-brown-700">
                         <div
@@ -309,7 +344,7 @@ export default function MyBookings() {
                       {remaining === 0 ? (
                         <p className="mt-3 text-xs text-yellow-400/80">All sessions used — you can buy a new package on the schedule page whenever you&apos;re ready.</p>
                       ) : (
-                        <p className={`mt-3 text-xs ${activePackage.rolling && daysLeft <= 3 ? "text-yellow-400/80" : "text-brown-500"}`}>{activePackage.rolling ? `${countdown}.` : `Expires ${expiry}.`}</p>
+                        <p className={`mt-3 text-xs ${daysLeft <= 3 ? "text-yellow-400/80" : "text-brown-500"}`}>{countdown} · {activePackage.sessionsUsed} used.</p>
                       )}
 
                       {showPackageCancelConfirm ? (

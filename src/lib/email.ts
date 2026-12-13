@@ -158,6 +158,8 @@ export async function sendRegistrationNotification(data: {
   isFirstTime?: boolean;
   packageSessionsRemaining?: number;
   packageType?: number;
+  // Last day the package can be used ("January 14, 2027").
+  packageLastDayLabel?: string;
   referralCode?: string;
   referredBy?: string;
   referralCodeUsed?: string;
@@ -237,7 +239,7 @@ export async function sendRegistrationNotification(data: {
       <p><strong>Session:</strong> ${formatSessionDetailsForEmail(data.sessionDetails, data.sessionDetailsIsHtml)}</p>
       ${data.trainer && !data.suppressTrainerAndRateLines ? `<p><strong>Trainer:</strong> ${escapeHtml(data.trainer)}</p>` : ""}
       <p><strong>Total Participants:</strong> ${data.totalParticipants}</p>
-      ${isPackageBooking ? `<p><strong>Package:</strong> ${data.packageType}-session package — ${data.packageSessionsRemaining} session${data.packageSessionsRemaining !== 1 ? "s" : ""} remaining after this booking</p>` : ""}
+      ${isPackageBooking ? `<p><strong>Package:</strong> ${data.packageType}-session package — ${data.packageSessionsRemaining} session${data.packageSessionsRemaining !== 1 ? "s" : ""} remaining after this booking${data.packageLastDayLabel ? `, use by ${data.packageLastDayLabel}` : ""}</p>` : ""}
       ${data.isFree && !isPackageBooking ? `<p><strong style="color: #d4af37;">${data.isFirstTime ? "First-Time Discount: 50% off applied" : `Referral Credit: $${REFERRAL_CREDIT_SESSION_PRICE} flat applied`}</strong></p>` : ""}
       ${data.accountCreditApplied && data.accountCreditApplied > 0 ? `<p><strong style="color: #93c5fd;">Account credit applied: $${fmtMoney(data.accountCreditApplied)}</strong></p>` : ""}
       ${data.amountCharged != null && data.amountCharged > 0 ? `<p><strong>Charged: $${fmtMoney(data.amountCharged + calcServiceFee(data.amountCharged))}</strong></p>` : ""}
@@ -251,7 +253,7 @@ export async function sendRegistrationNotification(data: {
   const packageNote = isPackageBooking
     ? `<p style="background: #162d5a; color: #d4af37; padding: 14px; border-radius: 8px; margin: 12px 0;">
         <strong>This session is part of your ${data.packageType}-session training package.</strong><br/>
-        <span style="font-size: 14px; opacity: 0.85;">You have <strong>${data.packageSessionsRemaining} session${data.packageSessionsRemaining !== 1 ? "s" : ""} remaining</strong> in your package. Payment for your package was already arranged at enrollment — no additional payment is due for this session.</span>
+        <span style="font-size: 14px; opacity: 0.85;">You have <strong>${data.packageSessionsRemaining} session${data.packageSessionsRemaining !== 1 ? "s" : ""} remaining</strong> in your package${data.packageLastDayLabel ? `, to use by <strong>${data.packageLastDayLabel}</strong>` : ""}. Payment for your package was already arranged at enrollment — no additional payment is due for this session.<br/>See your sessions and days left anytime in <a href="${BASE_URL}/my-bookings" style="color: #d4af37;">My Bookings</a>.</span>
        </p>`
     : "";
 
@@ -674,6 +676,11 @@ export async function sendPackageConfirmation(data: {
         ${appliedCredit > 0 ? `<li><strong>Account credit applied:</strong> $${fmtMoney(appliedCredit)}</li>` : ""}
       </ul>
       <p style="background: #162d5a; color: #d4af37; padding: 12px; border-radius: 8px; font-weight: bold; text-align: center;">${chargedToCard > 0 ? `Charged to your card: $${fmtMoney(chargedToCard)}` : "Fully covered by your account credit — no card was charged"}</p>
+      <div style="border: 2px solid #d4af37; padding: 14px; border-radius: 8px; margin: 12px 0; text-align: center;">
+        <p style="margin: 0; font-size: 16px;"><strong>Use your ${data.packageType} sessions by ${expiry}</strong></p>
+        <p style="margin: 6px 0 0; font-size: 14px;">${rolling ? `Your package is good for ${PACKAGE_DAYS} days from today.` : `Your package covers ${monthLabel}.`} Unused sessions expire after ${expiry}.</p>
+        <p style="margin: 6px 0 0; font-size: 14px;">See how many sessions and days you have left anytime in <a href="${BASE_URL}/my-bookings" style="color: #d4af37; font-weight: bold;">My Bookings</a>.</p>
+      </div>
       <p>Your next ${data.packageType} private session bookings ${rolling ? `through ${expiry}` : "this month"} are already covered — nothing further will be charged when you book them at <a href="${BASE_URL}/schedule" style="color: #d4af37; font-weight: bold;">mesabasketballtraining.com/schedule</a>, up to your package total.</p>
       <h3>Cancellation &amp; Rescheduling Policy</h3>
       <p>Cancelling or rescheduling a session within 24 hours forfeits that session from your package — no fee, but no refund or carryover either. If it was your last session in the package, rescheduling it requires paying full price for the new session (or you can simply cancel instead). <strong>No-shows without prior notice will be charged the full session fee.</strong></p>
@@ -764,6 +771,7 @@ export async function sendPackageReminder(data: {
         : `your <strong>${monthLabel}</strong> package has <strong>${sessionsRemaining} session${sessionsRemaining !== 1 ? "s" : ""} remaining</strong> and the month ends in 3 days.`}</p>
       <p>Don't let them go to waste! Book now and make the most of your training time.</p>
       <p><a href="${BASE_URL}/#private" style="color: #d4af37; font-weight: bold; font-size: 16px;">Book Your Remaining Sessions &rarr;</a></p>
+      <p>You can see your sessions and days left anytime in <a href="${BASE_URL}/my-bookings" style="color: #d4af37;">My Bookings</a>.</p>
       <br/>
       <p>Keep working hard — every session counts!</p>
       <p>Questions? Reach out to Artemios at (631) 599-1280 or <a href="mailto:artemios@mesabasketballtraining.com">artemios@mesabasketballtraining.com</a>.</p>

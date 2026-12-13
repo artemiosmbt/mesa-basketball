@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { enrollInPackage, getCurrentPackage, getActivePackages, getActivePackagesForDate, packagePurchaseBlocker, isNewClient, findReferrerInfoByCode, attachPackageCheckoutSession, getAccountCreditBalance, deductAccountCredit, addAccountCredit } from "@/lib/supabase";
+import { enrollInPackage, getCurrentPackage, getActivePackages, getActivePackagesForDate, countPackageSessionsUsed, packagePurchaseBlocker, isNewClient, findReferrerInfoByCode, attachPackageCheckoutSession, getAccountCreditBalance, deductAccountCredit, addAccountCredit } from "@/lib/supabase";
 import { getStripe, buildCreditDiscount } from "@/lib/stripe";
 import { calcServiceFee, serviceFeeItemName, packagePrice, type TrainerTier } from "@/lib/pricing";
 import { resolveRequestEmail } from "@/lib/request-email";
@@ -190,21 +190,25 @@ export async function GET(req: NextRequest) {
     const email = await resolveRequestEmail(req);
     if (!email) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-    const shape = <T extends { month_year: string; starts_on?: string | null; expires_on?: string | null }>(p: T) => ({ ...p, first_day: packageFirstDay(p), last_day: packageLastDay(p) });
+    // sessions_used is counted live (the stored value can lag behind until
+    // something recomputes it), so "sessions left" matches what booking
+    // will actually allow.
+    const shape = async <T extends { id: string; sessions_used: number; month_year: string; starts_on?: string | null; expires_on?: string | null }>(p: T) =>
+      ({ ...p, sessions_used: await countPackageSessionsUsed(p.id).catch(() => p.sessions_used), first_day: packageFirstDay(p), last_day: packageLastDay(p) });
     // ?all=1 → every active package that hasn't ended, so the booking page
     // can work out per session date which one (if any) covers it.
     if (req.nextUrl.searchParams.get("all") === "1") {
       const today = etTodayYmd();
-      const pkgs = (await getActivePackages(email)).filter((p) => packageLastDay(p) >= today).map(shape);
+      const pkgs = await Promise.all((await getActivePackages(email)).filter((p) => packageLastDay(p) >= today).map(shape));
       return NextResponse.json({ packages: pkgs });
     }
     const date = req.nextUrl.searchParams.get("date");
     if (date) {
-      const pkgs = (await getActivePackagesForDate(email, date)).map(shape);
+      const pkgs = await Promise.all((await getActivePackagesForDate(email, date)).map(shape));
       return NextResponse.json({ package: pkgs[0] ?? null, packages: pkgs });
     }
     const pkg = await getCurrentPackage(email);
-    return NextResponse.json({ package: pkg ? shape(pkg) : null });
+    return NextResponse.json({ package: pkg ? await shape(pkg) : null });
   } catch (error) {
     console.error("Package lookup error:", error);
     return NextResponse.json({ error: "Lookup failed." }, { status: 500 });

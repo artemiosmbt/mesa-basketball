@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getStripe } from "@/lib/stripe";
-import { getRegistrationsByBatchId } from "@/lib/supabase";
+import { getRegistrationsByBatchId, getPackageById } from "@/lib/supabase";
+import { packageFirstDay, packageLastDay, isRollingPackage } from "@/lib/package-window";
 
 function sessionTitle(type: string, sessionDetails: string): string {
   const isPickup = type === "weekly" && sessionDetails.toLowerCase().includes("pickup");
@@ -26,10 +27,19 @@ export async function GET(req: NextRequest) {
     const session = await stripe.checkout.sessions.retrieve(sessionId);
     const bookingBatchId = session.client_reference_id;
     // Package enrollments' client_reference_id points at monthly_packages,
-    // not registrations, and packages have no fixed date/time to calendar.
-    if (!bookingBatchId || session.metadata?.purpose === "package_enrollment") {
-      return NextResponse.json({ sessions: [] });
+    // not registrations, and packages have no fixed date/time to calendar —
+    // instead the page shows the package's size and dates so the client
+    // knows how long it's good for. No names, emails or prices.
+    if (session.metadata?.purpose === "package_enrollment") {
+      const pkg = bookingBatchId ? await getPackageById(bookingBatchId) : null;
+      return NextResponse.json({
+        sessions: [],
+        package: pkg
+          ? { packageType: pkg.package_type, rolling: isRollingPackage(pkg), monthYear: pkg.month_year, firstDay: packageFirstDay(pkg), lastDay: packageLastDay(pkg), active: pkg.status === "active" }
+          : null,
+      });
     }
+    if (!bookingBatchId) return NextResponse.json({ sessions: [] });
 
     const rows = await getRegistrationsByBatchId(bookingBatchId);
     const sessions = rows

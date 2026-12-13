@@ -8,6 +8,7 @@ import {
   getCurrentPackage,
   getAccountCreditBalance,
   packageHasAnyBookedSession,
+  countPackageSessionsUsed,
   getLateFeeEventsForRegistrations,
 } from "@/lib/supabase";
 import { getWeeklySchedule, getPrivateSlots } from "@/lib/sheets";
@@ -71,6 +72,9 @@ export async function POST(req: NextRequest) {
     }
 
     const packageCancellable = activePackage ? !(await packageHasAnyBookedSession(activePackage.id).catch(() => true)) : false;
+    // Counted live from the sessions linked to this package (the stored
+    // sessions_used can lag behind until something recomputes it).
+    const packageSessionsUsed = activePackage ? await countPackageSessionsUsed(activePackage.id).catch(() => activePackage.sessions_used) : 0;
 
     // Profile is source of truth; fall back to registrations, then
     // generate+persist a real one — never the bare unchecked generator,
@@ -175,7 +179,7 @@ export async function POST(req: NextRequest) {
         ? {
             id: activePackage.id,
             packageType: activePackage.package_type,
-            sessionsUsed: activePackage.sessions_used,
+            sessionsUsed: packageSessionsUsed,
             monthYear: activePackage.month_year,
             // The package's own window: its calendar month (bought before
             // 2026-12-13) or its 30 days from purchase.
