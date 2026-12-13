@@ -3072,7 +3072,7 @@ export default function Home() {
 
           {/* Packages (30 days from purchase) */}
           <div className="mt-10 border-t border-brown-800 pt-8">
-            <h3 className="text-center text-xl font-bold">Training Packages</h3>
+            <h3 className="text-center text-2xl font-extrabold tracking-wide sm:text-3xl"><span className="text-mesa-accent">{PACKAGE_DAYS}-Day</span> Training Packages</h3>
             <p className="mt-1 text-center text-sm text-brown-400">
               Commit to 30 days of training and save — private sessions only.
             </p>
@@ -3085,9 +3085,9 @@ export default function Home() {
             </p>
             <div className="mt-6 grid gap-4 sm:grid-cols-2">
               {/* 4-session */}
-              <div className="rounded-xl border border-brown-700 bg-brown-900/40 p-5 text-center">
-                <p className="text-3xl font-bold text-mesa-accent">4-Pack</p>
-                <p className="mt-0.5 text-sm text-brown-300">4 sessions, {PACKAGE_DAYS} days</p>
+              <div className="rounded-2xl border-2 border-mesa-accent/60 transition duration-200 hover:-translate-y-1 hover:shadow-2xl hover:shadow-mesa-accent/20 bg-gradient-to-b from-brown-800/70 to-brown-900/70 p-6 text-center shadow-lg shadow-black/40">
+                <p className="text-4xl font-extrabold text-mesa-accent">4-Pack</p>
+                <p className="mt-1 text-base font-semibold text-white">4 sessions · <span className="text-mesa-accent">{PACKAGE_DAYS} days</span></p>
                 <div className="mt-3 rounded-lg bg-brown-800/50 p-3">
                   <p className="text-sm font-semibold text-green-400">Save vs. booking sessions individually</p>
                 </div>
@@ -3099,10 +3099,10 @@ export default function Home() {
                 </button>
               </div>
               {/* 8-session */}
-              <div className="relative rounded-xl border border-mesa-accent/50 bg-brown-900/40 p-5 text-center">
+              <div className="relative rounded-2xl border-2 border-mesa-accent ring-2 ring-mesa-accent/30 transition duration-200 hover:-translate-y-1 hover:shadow-2xl hover:shadow-mesa-accent/20 bg-gradient-to-b from-brown-800/70 to-brown-900/70 p-6 text-center shadow-lg shadow-black/40">
                 <span className="absolute -top-3 left-1/2 -translate-x-1/2 rounded-full bg-mesa-accent px-3 py-0.5 text-xs font-bold text-white whitespace-nowrap">BEST VALUE</span>
-                <p className="text-3xl font-bold text-mesa-accent">8-Pack</p>
-                <p className="mt-0.5 text-sm text-brown-300">8 sessions, {PACKAGE_DAYS} days</p>
+                <p className="text-4xl font-extrabold text-mesa-accent">8-Pack</p>
+                <p className="mt-1 text-base font-semibold text-white">8 sessions · <span className="text-mesa-accent">{PACKAGE_DAYS} days</span></p>
                 <div className="mt-3 rounded-lg bg-brown-800/50 p-3">
                   <p className="text-sm font-semibold text-green-400">Save vs. booking sessions individually</p>
                 </div>
