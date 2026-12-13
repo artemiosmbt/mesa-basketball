@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { allocatePackageCoverage } from "@/lib/package-coverage";
 import { getStripe, buildCreditDiscount } from "@/lib/stripe";
-import { calcServiceFee, serviceFeeItemName, fmtMoney, calcPrivatePrice, getTrainerTier, normalizeTrainerTier, packageCoversTrainerTier, REFERRAL_CREDIT_SESSION_PRICE, volumeDiscountPct, type TrainerTier } from "@/lib/pricing";
+import { calcServiceFee, serviceFeeItemName, fmtMoney, calcPrivatePrice, getTrainerTier, REFERRAL_CREDIT_SESSION_PRICE, volumeDiscountPct } from "@/lib/pricing";
 import { getWeeklySchedule, getCamps, isPrivateWindowOfferedByTrainer } from "@/lib/sheets";
 import { fullCampPrice, isFullCampOnly, priceNumber } from "@/lib/camp-pricing";
 import { resolveRequestEmail } from "@/lib/request-email";
@@ -26,17 +27,15 @@ import {
   getAccountCreditBalance,
   deductAccountCredit,
   attachStripeCheckoutSession,
-  getActivePackage,
-  countPackageSessionsUsed,
   syncPackageSessionsUsed,
   isRateLimited,
   hasConflictingPrivateBooking,
 } from "@/lib/supabase";
 
-// For each booked date (in order), the active package (if any) whose
-// remaining capacity covers it — consumed first-come-first-served within
-// the request, tracked per month since a recurring series can span more
-// than one. A session covered this way needs no Stripe charge at all: the
+// For each booked date (in order), the active package (if any) whose dates
+// include it and whose remaining capacity covers it — consumed
+// first-come-first-served within the request (see
+// src/lib/package-coverage.ts). A session covered this way needs no Stripe charge at all: the
 // package was already paid for in full, upfront, separately. Coverage is
 // counted against package_id specifically (not "any private session this
 // email had this month"), so an individually-paid overflow session never
@@ -45,7 +44,7 @@ import {
 // priced around the standard private rate, so a 4+ kid session always
 // charges normally regardless of remaining capacity. A package also only
 // ever covers a session whose trainer matches the tier it was bought for
-// (see allocatePackageCoverage below).
+// (see allocatePackageCoverage).
 // Splits `total` across items weighted by `weights` so every item's share
 // sums EXACTLY back to `total` (e.g. $11 credit split 3 ways by equal
 // weight -> $4/$4/$3, never $4/$4/$4 = $12). Used to record account credit
@@ -108,58 +107,6 @@ function findWithinRequestDuplicateDates(sessions: { date: string; startTime: st
 // baking it invisibly into a single reduced total. Line items keep their
 // full, undiscounted prices; Stripe applies this against the whole order
 // total, landing on the exact same final amount either way.
-async function allocatePackageCoverage(
-  email: string,
-  entries: { date: string; trainer: string }[],
-  kidCount: number
-): Promise<Array<{ covered: boolean; packageId: string | null }>> {
-  if (kidCount >= 4) {
-    return entries.map(() => ({ covered: false, packageId: null }));
-  }
-  // null = no active package that month; otherwise the one active package's
-  // tier + remaining count. Coverage is asymmetric, not a strict tier match
-  // (see packageCoversTrainerTier) — an Artemios-tier package already paid
-  // his premium rate, so it covers a session with him OR a substitute
-  // covering for him; an "Any Available Trainer" package stays restricted to
-  // substitute trainers only, never his own premium sessions.
-  const packageByMonth = new Map<string, { packageId: string; tier: TrainerTier; remaining: number } | null>();
-  const result: Array<{ covered: boolean; packageId: string | null }> = [];
-  for (const entry of entries) {
-    const d = new Date(entry.date);
-    if (isNaN(d.getTime())) {
-      result.push({ covered: false, packageId: null });
-      continue;
-    }
-    const month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-    if (!packageByMonth.has(month)) {
-      const pkg = await getActivePackage(email, month);
-      if (pkg) {
-        const used = await countPackageSessionsUsed(pkg.id);
-        packageByMonth.set(month, {
-          packageId: pkg.id,
-          // trainer_tier is stored as 'artemios' | 'other' directly (see
-          // enrollInPackage) — null only for packages enrolled before this
-          // column existed, which were all Artemios-tier since that was the
-          // only tier that existed then.
-          tier: normalizeTrainerTier(pkg.trainer_tier),
-          remaining: Math.max(0, pkg.package_type - used),
-        });
-      } else {
-        packageByMonth.set(month, null);
-      }
-    }
-    const pkgEntry = packageByMonth.get(month) ?? null;
-    const sessionTier = getTrainerTier(entry.trainer);
-    if (pkgEntry && pkgEntry.remaining > 0 && packageCoversTrainerTier(pkgEntry.tier, sessionTier)) {
-      result.push({ covered: true, packageId: pkgEntry.packageId });
-      packageByMonth.set(month, { ...pkgEntry, remaining: pkgEntry.remaining - 1 });
-    } else {
-      result.push({ covered: false, packageId: null });
-    }
-  }
-  return result;
-}
-
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();

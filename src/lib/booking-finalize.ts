@@ -2,7 +2,8 @@ import Stripe from "stripe";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { sendRegistrationNotification, sendReferralCreditNotification, sendRescheduleNotification, sendPackageConfirmation, sendAbandonedCheckoutEmail, sendAbandonedPackageEmail, sendPlayerUpdateNotification } from "@/lib/email";
 import { addPrivateSessionToCalendar, deletePrivateSessionFromCalendar, upsertGroupSessionCalendarEvent } from "@/lib/calendar";
-import { sendSMS, sendAdminSMS, formatDateWithDay, formatMonthYear, resolveLocationName } from "@/lib/sms";
+import { sendSMS, sendAdminSMS, formatDateWithDay, resolveLocationName } from "@/lib/sms";
+import { packageCoversDate, packagesCoveringDate, packagePeriodLabel, isRollingPackage, packageLastDay, formatYmdLong, PACKAGE_DAYS } from "@/lib/package-window";
 import { getStripe } from "@/lib/stripe";
 import { calcServiceFee, fmtMoney, packagePrice, fullPriceForType, calcPrivatePrice, getTrainerTier, normalizeTrainerTier, effectiveSessionPrice, volumeDiscountPct } from "@/lib/pricing";
 import { notifyTrainerOfNewBooking, notifyTrainerOfCancellation } from "@/lib/trainer-notify";
@@ -18,7 +19,8 @@ import {
   logLateFeeEvent,
   abandonPendingBookingBatch,
   finalizePaidBookingBatch,
-  getActivePackage,
+  getActivePackages,
+  getActivePackagesForDate,
   getPackageById,
   setPackageSessions,
   countPackageSessionsUsed,
@@ -436,11 +438,12 @@ export async function finalizeConfirmedPrivateBooking(params: FinalizePrivateBoo
   // need "sessions remaining" noise attached to that unrelated charge.
   try {
     if (isPrivateType && params.bookedDate && params.packageCovered) {
-      const d = new Date(params.bookedDate);
-      const bookingMonth = isNaN(d.getTime())
-        ? null
-        : `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      const activePkg = bookingMonth ? await getActivePackage(params.email, bookingMonth) : null;
+      // The package that actually covered this row (its package_id), not a
+      // guess from the date; the date lookup is only a fallback.
+      const row = await getRegistrationByToken(params.manageToken).catch(() => null);
+      const activePkg = row?.package_id
+        ? await getPackageById(row.package_id)
+        : (await getActivePackagesForDate(params.email, params.bookedDate))[0] ?? null;
       if (activePkg) {
         const used = await countPackageSessionsUsed(activePkg.id);
         await setPackageSessions(activePkg.id, used);
@@ -916,47 +919,36 @@ export async function finalizeConfirmedPrivateSeriesBooking(params: FinalizePriv
     }
   }
 
-  // Package usage is a per-month concept — recompute/persist it for every
-  // month touched by this series, not just once. Wrapped like every other
+  // Recompute/persist usage for every package whose window any date in
+  // this series falls in (a series can reach past one package's 30 days or
+  // calendar month). Counting is exact (package_id), so recomputing a
+  // package this series didn't touch is harmless. Wrapped like every other
   // side effect here — a transient DB error mid-loop must not abort the
   // referral credit, email, SMS, and calendar sync that follow for a series
   // that's already been paid for.
-  try {
-    const touchedMonths = new Set<string>();
-    for (const s of privateSessions) {
-      const d = new Date(s.date);
-      if (isNaN(d.getTime())) continue;
-      const bookingMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      if (touchedMonths.has(bookingMonth)) continue;
-      touchedMonths.add(bookingMonth);
-      if (!isPrivateType) continue;
-      const activePkg = await getActivePackage(params.email, bookingMonth);
-      if (activePkg) {
-        const used = await countPackageSessionsUsed(activePkg.id);
-        await setPackageSessions(activePkg.id, used);
-      }
-    }
-  } catch (pkgErr) {
-    console.error("Package usage recompute failed (private series, booking was paid):", pkgErr);
-  }
-
-  // The note in the consolidated email/SMS just reflects the CURRENT
-  // calendar month's package (matching the note the old emailOnly call
-  // showed) — a single "remaining" number doesn't map cleanly onto a series
-  // that might span several months' packages anyway.
+  // The note in the consolidated email/SMS reflects the package that
+  // covered the series' first package-covered date — a single "remaining"
+  // number doesn't map cleanly onto a series spanning several packages.
   let packageSessionsRemaining: number | undefined;
   let packageType: number | undefined;
-  if (isPrivateType && privateSessions.some((s) => s.packageCovered)) {
+  if (isPrivateType) {
     try {
-      const now = new Date();
-      const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-      const activePkg = await getActivePackage(params.email, currentMonth);
-      if (activePkg) {
-        packageSessionsRemaining = Math.max(0, activePkg.package_type - activePkg.sessions_used);
-        packageType = activePkg.package_type;
+      const active = await getActivePackages(params.email);
+      const touched = active.filter((p) => privateSessions.some((s) => packageCoversDate(p, s.date)));
+      const usedById = new Map<string, number>();
+      for (const p of touched) {
+        const used = await countPackageSessionsUsed(p.id);
+        await setPackageSessions(p.id, used);
+        usedById.set(p.id, used);
+      }
+      const firstCovered = privateSessions.find((s) => s.packageCovered);
+      const notePkg = firstCovered ? packagesCoveringDate(touched, firstCovered.date)[0] : undefined;
+      if (notePkg) {
+        packageSessionsRemaining = Math.max(0, notePkg.package_type - (usedById.get(notePkg.id) ?? notePkg.sessions_used));
+        packageType = notePkg.package_type;
       }
     } catch (pkgErr) {
-      console.error("Package note lookup failed (private series, booking was paid):", pkgErr);
+      console.error("Package usage recompute failed (private series, booking was paid):", pkgErr);
     }
   }
 
@@ -1163,7 +1155,7 @@ export async function expireAbandonedPackage(packageId: string): Promise<void> {
       email: pkg.email,
       phone: pkg.phone,
       packageType: pkg.package_type,
-      monthYear: pkg.month_year,
+      period: pkg,
     });
   } catch (err) {
     console.error("Failed to send abandoned package checkout email:", err);
@@ -2239,7 +2231,9 @@ export async function finalizePaidPackageEnrollment(
   const fee = amountCharged > 0 ? calcServiceFee(amountCharged) : 0;
   const totalWithFee = Math.round((totalPrice + fee) * 100) / 100;
   const chargedToCard = Math.round((amountCharged + fee) * 100) / 100;
-  const monthLabel = formatMonthYear(pkg.month_year);
+  const monthLabel = packagePeriodLabel(pkg);
+  const rolling = isRollingPackage(pkg);
+  const lastDay = formatYmdLong(packageLastDay(pkg));
 
   try {
     await sendPackageConfirmation({
@@ -2247,7 +2241,7 @@ export async function finalizePaidPackageEnrollment(
       email: pkg.email,
       phone: pkg.phone,
       packageType: pkg.package_type,
-      monthYear: pkg.month_year,
+      period: pkg,
       totalPrice,
       appliedAccountCredit: appliedCredit,
       kids: kids || undefined,
@@ -2260,7 +2254,7 @@ export async function finalizePaidPackageEnrollment(
   if (smsConsent && pkg.phone) {
     const creditLine = appliedCredit > 0 ? `\n$${fmtMoney(appliedCredit)} account credit applied.` : "";
     const chargeLine = chargedToCard > 0 ? `\nCharged: $${fmtMoney(chargedToCard)}.` : "\nFully covered by account credit — no card was charged.";
-    await sendSMS(pkg.phone, `Mesa Basketball: Your ${pkg.package_type}-session package is confirmed for ${monthLabel}! Total: $${fmtMoney(totalWithFee)}.${creditLine}${chargeLine}\nBook your private sessions at mesabasketballtraining.com/schedule and we'll track them automatically.\nReply STOP to opt out.`);
+    await sendSMS(pkg.phone, `Mesa Basketball: Your ${pkg.package_type}-session package is confirmed${rolling ? `! It's good for ${PACKAGE_DAYS} days, through ${lastDay}.` : ` for ${monthLabel}!`} Total: $${fmtMoney(totalWithFee)}.${creditLine}${chargeLine}\nBook your private sessions at mesabasketballtraining.com/schedule and we'll track them automatically.\nReply STOP to opt out.`);
   }
   const adminMoney = appliedCredit > 0
     ? `total $${fmtMoney(totalWithFee)} — $${fmtMoney(appliedCredit)} credit applied, $${fmtMoney(chargedToCard)} charged`

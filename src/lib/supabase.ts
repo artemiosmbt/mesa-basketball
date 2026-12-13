@@ -6,6 +6,7 @@ import { normalizeSessionLabelForComparison as normLabel, mergeAthleteAfterBooki
 import { regGroupKey } from "@/lib/weekly-schedule-matching";
 import { athleteMatchesName, normalizedAthleteName, type Athlete, type CanonicalGroupId } from "@/lib/athletes";
 import { fetchAllRows } from "@/lib/fetch-all";
+import { packageFirstDay, packageLastDay, packageHasEnded, packagesCoveringDate, packagePeriodLabel, formatYmdLong, rollingWindowFromPurchase, sessionDateYmd } from "@/lib/package-window";
 
 let _supabase: SupabaseClient | null = null;
 
@@ -177,7 +178,7 @@ export async function getBookedSlots(): Promise<
  */
 export async function findConfirmedByPaymentIntent(paymentIntentId: string): Promise<{
   registrations: Pick<Registration, "id" | "parent_name" | "email" | "session_details" | "manage_token">[];
-  package: Pick<MonthlyPackage, "id" | "parent_name" | "email" | "package_type" | "month_year"> | null;
+  package: Pick<MonthlyPackage, "id" | "parent_name" | "email" | "package_type" | "month_year" | "starts_on" | "expires_on"> | null;
 }> {
   const supabase = getSupabase();
   const [{ data: regs }, { data: pkg }] = await Promise.all([
@@ -188,7 +189,7 @@ export async function findConfirmedByPaymentIntent(paymentIntentId: string): Pro
       .eq("status", "confirmed"),
     supabase
       .from("monthly_packages")
-      .select("id, parent_name, email, package_type, month_year")
+      .select("id, parent_name, email, package_type, month_year, starts_on, expires_on")
       .eq("stripe_payment_intent_id", paymentIntentId)
       .eq("status", "active")
       .maybeSingle(),
@@ -1270,7 +1271,14 @@ export interface MonthlyPackage {
   parent_name: string;
   phone: string;
   package_type: number;
+  // Calendar-month packages: the month they cover. 30-day packages: the
+  // month they were bought in (informational only — coverage follows
+  // starts_on/expires_on; see src/lib/package-window.ts).
   month_year: string;
+  // Both null on calendar-month packages (everything bought before
+  // 2026-12-13); set on 30-day packages: purchase date and last usable day.
+  starts_on?: string | null;
+  expires_on?: string | null;
   sessions_used: number;
   reminder_sent: boolean;
   status: string;
@@ -1294,13 +1302,14 @@ export interface MonthlyPackage {
 // payment via finalizePaidPackage below. total_price is stamped at
 // enrollment time from the CURRENT packagePrice() so a later rate change
 // can never alter what a cancellation refunds — refunds must always match
-// what was actually charged, not the live rate at cancel time.
+// what was actually charged, not the live rate at cancel time. Every new
+// package is a 30-day one; its window is stamped again from the actual
+// payment moment in finalizePaidPackage.
 export async function enrollInPackage(data: {
   email: string;
   parentName: string;
   phone: string;
   packageType: number;
-  monthYear: string;
   totalPrice: number;
   trainerTier: string;
   appliedAccountCredit?: number;
@@ -1313,7 +1322,7 @@ export async function enrollInPackage(data: {
       parent_name: data.parentName,
       phone: data.phone,
       package_type: data.packageType,
-      month_year: data.monthYear,
+      ...rollingWindowFromPurchase(),
       sessions_used: 0,
       reminder_sent: false,
       status: "pending_payment",
@@ -1324,8 +1333,8 @@ export async function enrollInPackage(data: {
     .select("id")
     .single();
   if (error) {
-    // monthly_packages_active_pending_unique (see the migration file of the
-    // same name) — the losing side of a double-purchase race. Translated to
+    // monthly_packages_one_pending_checkout (supabase-migration-package-30-day.sql)
+    // — the losing side of a double-purchase race. Translated to
     // a distinct message so the caller can return the same clean "already
     // have a package" response the pre-check gives the non-racing case,
     // instead of a raw 500.
@@ -1376,7 +1385,19 @@ export async function finalizePaidPackage(
     .select("*")
     .single();
   if (error || !data) return null;
-  return data as MonthlyPackage;
+  const pkg = data as MonthlyPackage;
+  // A 30-day package counts from when it was paid for. Checkout can take a
+  // while (or cross midnight), so restamp the window now. A calendar-month
+  // package (no expires_on) still mid-checkout from before the switch keeps
+  // the month its buyer chose.
+  if (pkg.expires_on) {
+    const win = rollingWindowFromPurchase();
+    if (win.starts_on !== pkg.starts_on || win.expires_on !== pkg.expires_on) {
+      const { error: winErr } = await supabase.from("monthly_packages").update(win).eq("id", packageId);
+      if (!winErr) Object.assign(pkg, win);
+    }
+  }
+  return pkg;
 }
 
 /** Webhook calls this when a Checkout Session expires unused. */
@@ -1459,35 +1480,66 @@ export async function getStalePendingPackages(olderThanMs: number): Promise<{ pa
   return data.map((row) => ({ packageId: row.id as string, checkoutSessionId: (row.stripe_checkout_session_id as string | null) ?? null }));
 }
 
-export async function getActivePackage(
-  email: string,
-  monthYear: string
-): Promise<MonthlyPackage | null> {
+/** Every paid, not-cancelled package this client has, oldest first. */
+export async function getActivePackages(email: string): Promise<MonthlyPackage[]> {
   const supabase = getSupabase();
   const { data, error } = await supabase
     .from("monthly_packages")
     .select("*")
     .ilike("email", email.trim())
-    .eq("month_year", monthYear)
     .eq("status", "active")
-    .single();
-  if (error || !data) return null;
-  return data as MonthlyPackage;
+    .order("created_at", { ascending: true });
+  if (error || !data) return [];
+  return data as MonthlyPackage[];
 }
 
-/** True if a package already exists for this email+month, active or still
- *  mid-checkout — stops a client from starting a second Stripe Checkout for
- *  the same month before the first one even resolves. */
-export async function hasPendingOrActivePackage(email: string, monthYear: string): Promise<boolean> {
+/**
+ * The client's active packages a session on `dateStr` can use, soonest-ending
+ * first (a calendar-month package covers its month; a 30-day package covers
+ * purchase day through expires_on). Normally one; two only when a used-up
+ * package's window overlaps the next one bought after it.
+ */
+export async function getActivePackagesForDate(email: string, dateStr: string): Promise<MonthlyPackage[]> {
+  return packagesCoveringDate(await getActivePackages(email), dateStr);
+}
+
+/**
+ * The package to show on the client's account: of the ones that haven't
+ * ended, one with sessions left beats a used-up one (a used-up package whose
+ * window overlaps the new one bought after it), then the earliest.
+ */
+export async function getCurrentPackage(email: string): Promise<MonthlyPackage | null> {
+  const live = (await getActivePackages(email)).filter((p) => !packageHasEnded(p));
+  const full = (p: MonthlyPackage) => (p.sessions_used >= p.package_type ? 1 : 0);
+  live.sort((a, b) => full(a) - full(b) || packageFirstDay(a).localeCompare(packageFirstDay(b)) || packageLastDay(a).localeCompare(packageLastDay(b)));
+  return live[0] ?? null;
+}
+
+/**
+ * Why this client can't buy a new package right now, or null if they can.
+ * One package at a time: a new one only once every package they hold is used
+ * up or past its last day, and never while another checkout is unpaid
+ * (otherwise two simultaneous Checkout Sessions could both complete).
+ */
+export async function packagePurchaseBlocker(email: string): Promise<string | null> {
   const supabase = getSupabase();
   const { data } = await supabase
     .from("monthly_packages")
-    .select("id")
+    .select("*")
     .ilike("email", email.trim())
-    .eq("month_year", monthYear)
-    .in("status", ["active", "pending_payment"])
-    .limit(1);
-  return !!data && data.length > 0;
+    .in("status", ["active", "pending_payment"]);
+  const rows = (data || []) as MonthlyPackage[];
+  if (rows.some((p) => p.status === "pending_payment")) {
+    return "You already have a package checkout in progress. Finish it, or wait about 30 minutes for it to expire, then try again.";
+  }
+  for (const p of rows) {
+    if (packageHasEnded(p)) continue;
+    const used = await countPackageSessionsUsed(p.id);
+    if (used < p.package_type) {
+      return `You already have a package with sessions left (through ${formatYmdLong(packageLastDay(p))}). You can buy a new one once those are used or it expires.`;
+    }
+  }
+  return null;
 }
 
 /** Set sessions_used to an exact value (used for recalculation) */
@@ -1553,7 +1605,7 @@ export async function countPackageSessionsUsed(packageId: string, excludeRegistr
 // a second identical query in the common case where nothing new gets
 // linked (most packages, most page loads). Computing it here instead means
 // one query does double duty.
-export async function backfillPackageLinks(pkg: { id: string; email: string; month_year: string; package_type: number }): Promise<number> {
+export async function backfillPackageLinks(pkg: { id: string; email: string; month_year: string; starts_on?: string | null; expires_on?: string | null; package_type: number }): Promise<number> {
   const supabase = getSupabase();
   const alreadyLinked = await countPackageSessionsUsed(pkg.id);
   const capacity = pkg.package_type - alreadyLinked;
@@ -1568,11 +1620,11 @@ export async function backfillPackageLinks(pkg: { id: string; email: string; mon
     .is("package_id", null);
   if (error || !data || data.length === 0) return alreadyLinked;
 
-  const [year, month] = pkg.month_year.split("-").map(Number);
+  // The package's own window: its calendar month, or its 30 days.
+  const first = packageFirstDay(pkg), last = packageLastDay(pkg);
   let inMonth = data.filter((r) => {
-    if (!r.booked_date) return false;
-    const d = new Date(r.booked_date);
-    return !isNaN(d.getTime()) && d.getFullYear() === year && d.getMonth() + 1 === month;
+    const ymd = sessionDateYmd(r.booked_date);
+    return !!ymd && ymd >= first && ymd <= last;
   });
   if (inMonth.length === 0) return alreadyLinked;
 
@@ -1680,17 +1732,18 @@ export async function syncPackageSessionsUsed(packageId: string, parentName: str
   await setPackageSessions(packageId, used);
   if (used > pkg.package_type) {
     await sendAdminSMS(
-      `⚠️ PACKAGE OVERDRAWN: ${parentName}'s ${pkg.month_year} package (${pkg.package_type} sessions paid for) now has ${used} confirmed/no-show sessions against it — likely two bookings raced each other at once. Review and charge the difference manually if needed.`
+      `⚠️ PACKAGE OVERDRAWN: ${parentName}'s ${packagePeriodLabel(pkg)} package (${pkg.package_type} sessions paid for) now has ${used} confirmed/no-show sessions against it — likely two bookings raced each other at once. Review and charge the difference manually if needed.`
     ).catch(() => {});
   }
 }
 
-export async function getPackagesNeedingReminder(monthYear: string): Promise<MonthlyPackage[]> {
+// Every active package whose reminder hasn't gone out and that still has
+// sessions left; the cron decides which are 3 days from their last day.
+export async function getPackagesNeedingReminder(): Promise<MonthlyPackage[]> {
   const supabase = getSupabase();
   const { data, error } = await supabase
     .from("monthly_packages")
     .select("*")
-    .eq("month_year", monthYear)
     .eq("status", "active")
     .eq("reminder_sent", false);
   if (error || !data) return [];

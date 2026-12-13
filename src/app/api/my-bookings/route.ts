@@ -5,7 +5,7 @@ import {
   getReferralCredits,
   getOrCreatePersistedReferralCode,
   getProfileReferralCode,
-  getActivePackage,
+  getCurrentPackage,
   getAccountCreditBalance,
   packageHasAnyBookedSession,
   getLateFeeEventsForRegistrations,
@@ -13,6 +13,7 @@ import {
 import { getWeeklySchedule, getPrivateSlots } from "@/lib/sheets";
 import { getPracticesForEmail } from "@/lib/stpauls-server";
 import { formatTime12 } from "@/lib/stpauls";
+import { packageFirstDay, packageLastDay, isRollingPackage } from "@/lib/package-window";
 
 // This returns every past/future booking's manage_token (the sole secret
 // needed to cancel/reschedule it), plus kids' names, session prices,
@@ -41,11 +42,10 @@ export async function POST(req: NextRequest) {
 
   const email = authedUser.email;
   try {
-    const currentMonthYear = new Date().toISOString().substring(0, 7); // "2026-03"
     const [registrations, referralCredits, activePackage, profileCode, weeklySessions, privateSlots, accountCreditBalance] = await Promise.all([
       getRegistrationsByEmail(email),
       getReferralCredits(email).catch(() => 0),
-      getActivePackage(email, currentMonthYear).catch(() => null),
+      getCurrentPackage(email).catch(() => null),
       getProfileReferralCode(email).catch(() => null),
       getWeeklySchedule().catch(() => []),
       getPrivateSlots().catch(() => []),
@@ -177,6 +177,11 @@ export async function POST(req: NextRequest) {
             packageType: activePackage.package_type,
             sessionsUsed: activePackage.sessions_used,
             monthYear: activePackage.month_year,
+            // The package's own window: its calendar month (bought before
+            // 2026-12-13) or its 30 days from purchase.
+            firstDay: packageFirstDay(activePackage),
+            lastDay: packageLastDay(activePackage),
+            rolling: isRollingPackage(activePackage),
             cancellable: packageCancellable,
             // Actual price charged at enrollment — never recompute this
             // client-side from the live rate, which may have changed since

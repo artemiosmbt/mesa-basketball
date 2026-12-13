@@ -5,6 +5,7 @@ import { authClient } from "@/lib/auth";
 import { fmtMoney, packagePrice, calcServiceFee, normalizeTrainerTier, REFERRAL_CREDIT_SESSION_PRICE } from "@/lib/pricing";
 import { REFERRAL_PROGRAM_ENABLED, REFERRAL_CREDIT_REDEMPTION_ENABLED } from "@/lib/feature-flags";
 import { etWallClockToMs, parseTimeOfDay } from "@/lib/et-time";
+import { PACKAGE_DAYS, formatYmdLong, packageLastDay, packagePeriodLabel, packageCountdownText, packageDaysLeft } from "@/lib/package-window";
 
 const LOCATION_NAMES: Record<string, string> = {
   "St. Pauls": "St. Paul's Cathedral",
@@ -106,7 +107,7 @@ export default function MyBookings() {
     referralCode: string | null;
   } | null>(null);
   const [accountCredit, setAccountCredit] = useState(0);
-  const [activePackage, setActivePackage] = useState<{ id: string; packageType: number; sessionsUsed: number; monthYear: string; cancellable: boolean; totalPrice: number | null; trainerTier: string } | null>(null);
+  const [activePackage, setActivePackage] = useState<{ id: string; packageType: number; sessionsUsed: number; monthYear: string; firstDay?: string; lastDay?: string; rolling?: boolean; cancellable: boolean; totalPrice: number | null; trainerTier: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [activeTab, setActiveTab] = useState<"upcoming" | "past">("upcoming");
@@ -280,9 +281,14 @@ export default function MyBookings() {
 
                 {activePackage && (() => {
                   const remaining = activePackage.packageType - activePackage.sessionsUsed;
-                  const [pkgYear, pkgMonth] = activePackage.monthYear.split("-").map(Number);
-                  const expiry = new Date(pkgYear, pkgMonth, 0).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
-                  const monthLabel = new Date(pkgYear, pkgMonth - 1, 1).toLocaleDateString("en-US", { month: "long", year: "numeric" });
+                  // The server sends the package's own window (calendar month
+                  // or 30 days from purchase); fall back to its month for a
+                  // response from before that field existed.
+                  const win = { month_year: activePackage.monthYear, starts_on: activePackage.rolling ? activePackage.firstDay : null, expires_on: activePackage.rolling ? activePackage.lastDay : null };
+                  const expiry = formatYmdLong(packageLastDay(win));
+                  const monthLabel = activePackage.rolling ? `${PACKAGE_DAYS}-day package` : packagePeriodLabel(win);
+                  const countdown = packageCountdownText(win);
+                  const daysLeft = packageDaysLeft(win);
                   return (
                     <div className="rounded-2xl bg-brown-900 p-5">
                       <h2 className="text-sm font-bold uppercase tracking-widest text-mesa-accent mb-3">Package</h2>
@@ -301,9 +307,9 @@ export default function MyBookings() {
                         />
                       </div>
                       {remaining === 0 ? (
-                        <p className="mt-3 text-xs text-yellow-400/80">All sessions used — contact Artemios to enroll in next month&apos;s package.</p>
+                        <p className="mt-3 text-xs text-yellow-400/80">All sessions used — you can buy a new package on the schedule page whenever you&apos;re ready.</p>
                       ) : (
-                        <p className="mt-3 text-xs text-brown-500">Expires {expiry}.</p>
+                        <p className={`mt-3 text-xs ${activePackage.rolling && daysLeft <= 3 ? "text-yellow-400/80" : "text-brown-500"}`}>{activePackage.rolling ? `${countdown}.` : `Expires ${expiry}.`}</p>
                       )}
 
                       {showPackageCancelConfirm ? (

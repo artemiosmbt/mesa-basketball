@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { registrationPaidSource, resolveBatchPaymentIntents, type PaidSource } from "@/lib/booking-finalize";
+import { packageFirstDay, packageLastDay, packagesCoveringDate } from "@/lib/package-window";
 
 interface EnrichableRegistration {
   id: string;
@@ -24,15 +25,23 @@ type PaymentFields = {
 };
 
 interface PackageSummary {
+  id?: string;
   email: string;
   package_type: number;
   month_year: string;
+  starts_on?: string | null;
+  expires_on?: string | null;
   is_paid: boolean;
 }
 
 export interface ComputedFields {
   within_package?: boolean;
   package_paid?: boolean;
+  // The dates of the package this row is linked to (package_id): its
+  // calendar month, or its 30 days. Lets the dashboard preview whether a
+  // reschedule stays inside the package without another request.
+  package_first_day?: string;
+  package_last_day?: string;
   weekly_discount_rate?: number;
   // Computed server-side because the dashboard is never sent
   // stripe_payment_intent_id (it's the one secret that could be used to
@@ -47,12 +56,6 @@ export interface ComputedFields {
   paid_via_batch?: boolean;
 }
 
-function toMonthYear(dateStr: string | null): string | null {
-  if (!dateStr) return null;
-  const d = new Date(dateStr);
-  if (isNaN(d.getTime())) return null;
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-}
 
 function sessionMs(dateStr: string | null, timeStr: string | null): number {
   if (!dateStr) return 0;
@@ -90,39 +93,48 @@ export async function attachComputedFields<T extends EnrichableRegistration>(
   registrations: T[],
   packages: PackageSummary[]
 ): Promise<(T & ComputedFields)[]> {
-  const pkgByKey = new Map<string, PackageSummary>();
+  // Which package a private session belongs to: the one it's linked to
+  // (package_id), else the client's package whose window covers its date —
+  // the calendar month for a package bought before 2026-12-13, the 30 days
+  // from purchase for one bought after (see src/lib/package-window.ts).
+  const pkgsByEmail = new Map<string, PackageSummary[]>();
+  const pkgById = new Map<string, PackageSummary>();
   for (const pkg of packages) {
-    const key = `${pkg.email.toLowerCase().trim()}|${pkg.month_year}`;
-    if (!pkgByKey.has(key)) pkgByKey.set(key, pkg);
+    const email = pkg.email.toLowerCase().trim();
+    if (!pkgsByEmail.has(email)) pkgsByEmail.set(email, []);
+    pkgsByEmail.get(email)!.push(pkg);
+    if (pkg.id) pkgById.set(pkg.id, pkg);
   }
+  const packageFor = (email: string, row: { booked_date: string | null; package_id?: string | null }): PackageSummary | null => {
+    if (row.package_id && pkgById.has(row.package_id)) return pkgById.get(row.package_id)!;
+    if (row.package_id) return null; // linked to a package not in this list
+    return packagesCoveringDate(pkgsByEmail.get(email) || [], row.booked_date)[0] ?? null;
+  };
 
-  // Distinct (email, monthYear) pairs in this batch that actually have a
-  // matching package — no point sub-querying pairs that can never resolve.
-  const pkgKeysNeeded = new Set<string>();
+  // Distinct (email, package) pairs in this batch — package membership is a
+  // positional index across ALL of the client's confirmed private sessions
+  // in that package, so each pair is resolved from a fresh, complete query.
+  const pairsNeeded = new Map<string, { email: string; pkg: PackageSummary }>();
   for (const r of registrations) {
     if (r.type !== "private" && r.type !== "group-private") continue;
     if (r.status !== "confirmed") continue;
-    const monthYear = toMonthYear(r.booked_date);
-    if (!monthYear) continue;
-    const key = `${(r.email || "").toLowerCase().trim()}|${monthYear}`;
-    if (pkgByKey.has(key)) pkgKeysNeeded.add(key);
+    const email = (r.email || "").toLowerCase().trim();
+    const pkg = packageFor(email, r as T & PaymentFields);
+    if (!pkg) continue;
+    pairsNeeded.set(`${email}|${pkg.id ?? pkg.month_year}`, { email, pkg });
   }
 
   const withinPackageById = new Map<string, { withinPackage: boolean; packagePaid: boolean }>();
   await Promise.all(
-    [...pkgKeysNeeded].map(async (key) => {
-      const sep = key.indexOf("|");
-      const email = key.slice(0, sep);
-      const monthYear = key.slice(sep + 1);
-      const pkg = pkgByKey.get(key)!;
+    [...pairsNeeded.values()].map(async ({ email, pkg }) => {
       const { data } = await supabase
         .from("registrations")
-        .select("id, booked_date, booked_start_time")
+        .select("id, booked_date, booked_start_time, package_id")
         .eq("email", email)
         .in("type", ["private", "group-private"])
         .eq("status", "confirmed");
-      const inMonth = (data || []).filter((r) => toMonthYear(r.booked_date) === monthYear);
-      const sorted = inMonth.sort(
+      const inPackage = (data || []).filter((r) => packageFor(email, r) === pkg);
+      const sorted = inPackage.sort(
         (a, b) => sessionMs(a.booked_date, a.booked_start_time) - sessionMs(b.booked_date, b.booked_start_time)
       );
       for (let i = 0; i < sorted.length; i++) {
@@ -180,9 +192,12 @@ export async function attachComputedFields<T extends EnrichableRegistration>(
   return registrations.map((r) => {
     const pkgInfo = withinPackageById.get(r.id);
     const rate = r.referral_code ? rateByCode.get(r.referral_code) : undefined;
+    const linkedId = (r as T & PaymentFields).package_id;
+    const linked = linkedId ? pkgById.get(linkedId) : undefined;
     return {
       ...r,
       ...(pkgInfo ? { within_package: pkgInfo.withinPackage, package_paid: pkgInfo.packagePaid } : {}),
+      ...(linked ? { package_first_day: packageFirstDay(linked), package_last_day: packageLastDay(linked) } : {}),
       ...(rate !== undefined ? { weekly_discount_rate: rate } : {}),
       ...paidByRow.get(r.id),
     };

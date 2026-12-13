@@ -46,6 +46,9 @@ interface Registration {
   // this positional/tier math right.
   within_package?: boolean;
   package_paid?: boolean;
+  // The linked package's dates (calendar month, or 30 days from purchase).
+  package_first_day?: string;
+  package_last_day?: string;
   weekly_discount_rate?: number;
   // Whether anything was actually paid for this booking, and by what. Has to
   // come from the server: a card payment lives on stripe_payment_intent_id
@@ -3449,11 +3452,15 @@ export default function AdminPage() {
 
                   // A package session isn't paid per session, so the delta
                   // below doesn't apply to it. Mirrors the server: it stays
-                  // covered (any trainer) within the package's month, and
-                  // only a move to another month charges the regular price.
+                  // covered (any trainer) within the package's dates (its
+                  // calendar month, or its 30 days), and only a move past them
+                  // charges the regular price — unless "Keep the same price"
+                  // is ticked, which keeps it in the package regardless.
                   if (r.package_id) {
                     const oldKey = parseDateKey(r.booked_date || ""), newKey = parseDateKey(rescheduleForm.date);
-                    const sameMonth = !!oldKey && !!newKey && oldKey.slice(0, 7) === newKey.slice(0, 7);
+                    const sameMonth = r.package_first_day && r.package_last_day
+                      ? !!newKey && newKey >= r.package_first_day && newKey <= r.package_last_day
+                      : !!oldKey && !!newKey && oldKey.slice(0, 7) === newKey.slice(0, 7);
                     const covered = rescheduleKeepPriceUnchanged || (targetIsPrivate && (r.total_participants || 1) <= 3 && sameMonth);
                     return (
                       <div className="rounded-lg border border-brown-700 bg-brown-950 p-3 mt-2 text-xs">
@@ -3462,7 +3469,7 @@ export default function AdminPage() {
                           <p className="text-green-400 font-medium">Still covered by their package — no charge.</p>
                         ) : (
                           <p className="text-orange-400 font-medium">
-                            Leaves the package{!sameMonth ? " (different month)" : ""} — their card on file will be charged ${newFull} plus the card fee.
+                            Leaves the package{!sameMonth ? (r.package_last_day ? ` (past its last day, ${new Date(r.package_last_day + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" })})` : " (different month)") : ""} — their card on file will be charged ${newFull} plus the card fee. Tick &quot;Keep the same price&quot; to keep it in the package.
                           </p>
                         )}
                         <p className="text-brown-500 mt-1">A late reschedule you choose to charge still forfeits the original session from the package.</p>
@@ -3516,7 +3523,7 @@ export default function AdminPage() {
                     onChange={(e) => setRescheduleKeepPriceUnchanged(e.target.checked)}
                     className="rounded border-brown-600 accent-mesa-accent h-3.5 w-3.5"
                   />
-                  Keep the same price (nothing charged or credited; a package session stays in its package)
+                  Keep the same price (nothing charged or credited; a package session stays in its package, even past its last day)
                 </label>
                 <p className="text-[11px] text-brown-500 mt-2">
                   {rescheduleKeepPriceUnchanged

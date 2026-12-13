@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { getPackageById, packageHasAnyBookedSession, cancelPackage, revertPackageCancellation, addAccountCredit } from "@/lib/supabase";
 import { issueStripeRefund } from "@/lib/booking-finalize";
-import { sendSMS, sendAdminSMS, formatMonthYear } from "@/lib/sms";
+import { sendSMS, sendAdminSMS } from "@/lib/sms";
+import { packagePeriodLabel } from "@/lib/package-window";
 import { fmtMoney, packagePrice, calcServiceFee, normalizeTrainerTier } from "@/lib/pricing";
 import { sendPackageCancellationNotification } from "@/lib/email";
 
@@ -24,7 +25,7 @@ async function getAuthedEmail(req: NextRequest): Promise<string | null> {
 // session has been booked against it. Once any session exists (even a
 // cancelled one — see packageHasAnyBookedSession), the package is
 // considered "used" and can no longer be refunded this way; from that point
-// on it just runs its course for the month.
+// on it just runs its course (its month, or its 30 days).
 export async function POST(req: NextRequest) {
   try {
     const email = await getAuthedEmail(req);
@@ -92,7 +93,7 @@ export async function POST(req: NextRequest) {
     // charged — nothing to mention as non-refundable in that case.
     const serviceFeeText = fmtMoney(calcServiceFee(cardChargedAmount));
     const feeClause = cardChargedAmount > 0 ? ` (the $${serviceFeeText} service fee isn't refundable)` : "";
-    const monthLabel = formatMonthYear(pkg.month_year);
+    const monthLabel = packagePeriodLabel(pkg);
 
     let refundResult: { refundedAmount: number; creditedAmount: number; failed: boolean } | undefined;
     let creditIssued = 0;
@@ -132,7 +133,7 @@ export async function POST(req: NextRequest) {
         parentName: pkg.parent_name,
         email: pkg.email,
         packageType: pkg.package_type,
-        monthYear: pkg.month_year,
+        period: pkg,
         refundOutcome: { refundedAmount: refundedToCard, creditedAmount: totalCredited, failed: refundFailed },
       });
     } catch (err) {

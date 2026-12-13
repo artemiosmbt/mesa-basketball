@@ -14,7 +14,7 @@
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
 
-const state = { reg: null, update: null, charges: [], pkgUsed: 0, pkgType: 4, pkgMonth: "2026-11", setPackageSessions: [], late: false, topups: [] };
+const state = { reg: null, update: null, charges: [], pkgUsed: 0, pkgType: 4, pkgMonth: "2026-11", pkgWindow: {}, setPackageSessions: [], late: false, topups: [] };
 
 function chain(table) {
   const q = { _op: "select", _vals: null };
@@ -46,7 +46,7 @@ mock.module("@/lib/supabase", { namedExports: {
   addAccountCredit: noop, deductAccountCredit: noop, setAppliedAccountCredit: noop, addReferralCredit: noop,
   addRegistration: async () => ({ manageToken: "forfeit" }), cancelRegistration: noop, logLateFeeEvent: noop,
   logRegistrationTopupCharge: async (t) => { state.topups.push(t); },
-  getPackageById: async () => ({ id: "pkg", trainer_tier: "other", month_year: state.pkgMonth, package_type: state.pkgType }),
+  getPackageById: async () => ({ id: "pkg", trainer_tier: "other", month_year: state.pkgMonth, package_type: state.pkgType, ...state.pkgWindow }),
   countPackageSessionsUsed: async () => state.pkgUsed,
   setPackageSessions: async (id, n) => { state.setPackageSessions.push(n); },
   checkGroupSessionCapacity: async () => ({ available: true }), updateRegistrationsPricing: noop,
@@ -72,8 +72,8 @@ const base = (o = {}) => ({
   is_free: false, used_referral_credit: false, applied_account_credit: 0, stripe_payment_intent_id: null, is_paid: false,
   package_id: null, manage_token: "t", created_at: "2026-11-01T00:00:00Z", admin_change_at: null, ...o,
 });
-async function run(reg, body, { late = false, pkgUsed = 0, pkgMonth = "2026-11" } = {}) {
-  Object.assign(state, { reg, update: null, charges: [], late, pkgUsed, pkgMonth, setPackageSessions: [], topups: [] });
+async function run(reg, body, { late = false, pkgUsed = 0, pkgMonth = "2026-11", pkgWindow = {} } = {}) {
+  Object.assign(state, { reg, update: null, charges: [], late, pkgUsed, pkgMonth, pkgWindow, setPackageSessions: [], topups: [] });
   const req = { json: async () => ({ id: reg.id, bookedDate: "11/27/2026", bookedStartTime: "5:00 PM", bookedEndTime: "6:00 PM", bookedLocation: "Gym", suppressNotification: true, ...body }), headers: new Headers() };
   const res = await POST(req);
   return { status: res.status, body: await res.json(), update: state.update, charges: state.charges, setPackageSessions: state.setPackageSessions };
@@ -139,4 +139,47 @@ test("same trainer, longer session (paid): still charged the extra time — unch
   const r = await run(base({ stripe_payment_intent_id: "pi_orig" }), { bookedEndTime: "6:30 PM" });
   assert.equal(r.charges.length, 1);
   assert.equal(r.update.session_price, 187.5);
+});
+
+// ---- 30-day packages (2026-12-13) -------------------------------------------
+const THIRTY = { pkgMonth: "2026-12", pkgWindow: { starts_on: "2026-12-15", expires_on: "2027-01-14" }, pkgUsed: 2 };
+const decSession = (o = {}) => base({ package_id: "pkg", booked_date: "12/20/2026", session_details: "Private Session — 12/20/2026 5:00 PM-6:00 PM at Gym", ...o });
+
+test("30-day package: moved into the next month but within its 30 days — still covered, nothing charged", async () => {
+  const r = await run(decSession(), { bookedDate: "1/10/2027" }, THIRTY);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.charges, []);
+  assert.equal(r.update.package_id, undefined);
+});
+
+test("30-day package: moved to its last day (Jan 14) — still covered", async () => {
+  const r = await run(decSession(), { bookedDate: "1/14/2027" }, THIRTY);
+  assert.deepEqual(r.charges, []);
+  assert.equal(r.update.package_id, undefined);
+});
+
+test("30-day package: moved past its last day — leaves the package and is charged the regular rate", async () => {
+  const r = await run(decSession(), { bookedDate: "1/15/2027" }, THIRTY);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.charges.length, 1);
+  assert.equal(r.update.package_id, null);
+});
+
+test("30-day package: moved past its last day with 'Keep the same price' — stays in the package, nothing charged", async () => {
+  const r = await run(decSession(), { bookedDate: "1/20/2027", keepPriceUnchanged: true }, THIRTY);
+  assert.deepEqual(r.charges, []);
+  assert.equal(r.update.package_id, undefined);
+  assert.deepEqual(r.setPackageSessions, [], "no package slot freed");
+});
+
+test("December package (old rule): moved to January still leaves the package — December customers keep the month rule", async () => {
+  const r = await run(decSession(), { bookedDate: "1/2/2027" }, { pkgMonth: "2026-12", pkgUsed: 2 });
+  assert.equal(r.charges.length, 1);
+  assert.equal(r.update.package_id, null);
+});
+
+test("December package (old rule): moved to Dec 31 — still covered", async () => {
+  const r = await run(decSession(), { bookedDate: "12/31/2026" }, { pkgMonth: "2026-12", pkgUsed: 2 });
+  assert.deepEqual(r.charges, []);
+  assert.equal(r.update.package_id, undefined);
 });

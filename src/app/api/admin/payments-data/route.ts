@@ -36,7 +36,7 @@ export async function GET(req: NextRequest) {
       .eq("status", "confirmed")),
     // Deliberately NOT trainer-scoped — same reasoning as admin/data's
     // equivalent query — package coverage isn't tied to one trainer.
-    supabase.from("monthly_packages").select("id, email, package_type, month_year, is_paid").neq("status", "payment_abandoned"),
+    supabase.from("monthly_packages").select("id, email, package_type, month_year, starts_on, expires_on, is_paid").neq("status", "payment_abandoned"),
     supabase.from("account_credits").select("email, balance").gt("balance", 0),
     supabase.from("late_fee_events").select("*").gte("created_at", sevenDaysAgo).order("created_at", { ascending: false }),
   ]);

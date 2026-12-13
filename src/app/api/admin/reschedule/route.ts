@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { packageCoversDate } from "@/lib/package-window";
 import { createClient } from "@supabase/supabase-js";
 import { verifyAdmin } from "@/lib/auth";
 import {
@@ -371,13 +372,15 @@ export async function POST(req: NextRequest) {
     const oldPkg = await getPackageById(reg.package_id).catch(() => null);
     if (keepPriceUnchanged) {
       // "Keep the same price" on a package session: it stays covered by its
-      // package exactly as before — no move-out charge, no slot freed.
+      // package exactly as before — no move-out charge, no slot freed —
+      // even on a date past the package's last day (Artemios's call: this is
+      // how he extends a package for one session).
       sameMonthCovered = true;
     } else if (oldPkg && effectiveType === "private" && (reg.total_participants || 1) <= 3) {
-      const d = new Date(bookedDate);
-      if (!isNaN(d.getTime())) {
-        const newMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-        if (newMonth === oldPkg.month_year) {
+      {
+        // Still inside the package's window — its calendar month, or its 30
+        // days for a package bought from 2026-12-13 on.
+        if (packageCoversDate(oldPkg, bookedDate)) {
           // Re-checked live (not oldPkg's own possibly-stale sessions_used)
           // — the forfeiture bookkeeping row above, if this was late, has
           // already landed, so this reflects the true remaining capacity.
@@ -785,9 +788,9 @@ export async function POST(req: NextRequest) {
       : [
           clearPackageId
             ? packageMoveOutCharge > 0
-              ? `\nThis date falls outside your package month, so it's priced as a regular session: $${fmtMoney(packageMoveOutCharge + calcServiceFee(packageMoveOutCharge))} charged to your card on file.`
-              : "\nThis date falls outside your package month, so it's no longer covered by it."
-            : "\nStill covered by your monthly package — nothing further due for this session.",
+              ? `\nThis date falls outside your package's dates, so it's priced as a regular session: $${fmtMoney(packageMoveOutCharge + calcServiceFee(packageMoveOutCharge))} charged to your card on file.`
+              : "\nThis date falls outside your package's dates, so it's no longer covered by it."
+            : "\nStill covered by your package — nothing further due for this session.",
         ].filter(Boolean).join("")
     : fullForfeitNoRefund
       ? `\nOur late reschedule fee consumed the full amount of your original session — the new session is charged at full price.${autoChargedAmount > 0 ? ` $${fmtMoney(autoChargedAmount + calcServiceFee(autoChargedAmount))} was charged to your card on file.` : ""}`
@@ -854,9 +857,9 @@ export async function POST(req: NextRequest) {
         : [
             clearPackageId
               ? packageMoveOutCharge > 0
-                ? `\nOutside package month — $${fmtMoney(packageMoveOutCharge + calcServiceFee(packageMoveOutCharge))} auto-charged to their card on file (${autoChargePaymentIntentId}), package slot freed.`
-                : "\nOutside package month — package slot freed, no charge."
-              : "\nStill within package month — no charge.",
+                ? `\nOutside the package's dates — $${fmtMoney(packageMoveOutCharge + calcServiceFee(packageMoveOutCharge))} auto-charged to their card on file (${autoChargePaymentIntentId}), package slot freed.`
+                : "\nOutside the package's dates — package slot freed, no charge."
+              : keepPriceUnchanged ? "\nKept in the package (same price) — no charge." : "\nStill within the package's dates — no charge.",
           ].filter(Boolean).join("")
       : fullForfeitNoRefund
         ? `\nLate reschedule — fee consumed the full amount, new session charged in full.${autoChargedAmount > 0 ? ` $${fmtMoney(autoChargedAmount + calcServiceFee(autoChargedAmount))} auto-charged to their card on file (${autoChargePaymentIntentId}) for the new session at full price.` : ""}`

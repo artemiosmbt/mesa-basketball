@@ -2,29 +2,21 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyCronSecret } from "@/lib/auth";
 import { getPackagesNeedingReminder, markReminderSent } from "@/lib/supabase";
 import { sendPackageReminder } from "@/lib/email";
+import { etTodayYmd, daysBetweenYmd, packageLastDay } from "@/lib/package-window";
 
+// Daily. Reminds a client 3 days before their package's last day if
+// sessions are left — the end of the month for a calendar-month package,
+// day 30 for a 30-day one (see src/lib/package-window.ts).
 export async function GET(req: NextRequest) {
   if (!verifyCronSecret(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = now.getMonth(); // 0-indexed
-
-  // Last day of current month
-  const lastDay = new Date(year, month + 1, 0).getDate();
-  const daysLeft = lastDay - now.getDate();
-
-  if (daysLeft !== 3) {
-    return NextResponse.json({ sent: 0, message: `daysLeft=${daysLeft}, skipping` });
-  }
-
-  const monthYear = `${year}-${String(month + 1).padStart(2, "0")}`;
-  const packages = await getPackagesNeedingReminder(monthYear);
+  const today = etTodayYmd();
+  const due = (await getPackagesNeedingReminder()).filter((pkg) => daysBetweenYmd(today, packageLastDay(pkg)) === 3);
 
   let sent = 0;
-  for (const pkg of packages) {
+  for (const pkg of due) {
     try {
       // Claim BEFORE sending — an overlapping run (retry, manual re-trigger)
       // would otherwise also read reminder_sent: false and also send,
@@ -36,7 +28,7 @@ export async function GET(req: NextRequest) {
         email: pkg.email,
         packageType: pkg.package_type,
         sessionsUsed: pkg.sessions_used,
-        monthYear: pkg.month_year,
+        period: pkg,
       });
       sent++;
     } catch (err) {
@@ -44,5 +36,5 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  return NextResponse.json({ sent });
+  return NextResponse.json({ sent, today });
 }

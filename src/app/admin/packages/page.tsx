@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { authClient, resolveAuthRole, type AuthContext } from "@/lib/auth";
+import { isRollingPackage, packageFirstDay, packageLastDay, packagePeriodLabel, formatYmdShort, daysBetweenYmd, etTodayYmd } from "@/lib/package-window";
 
 interface PackageSession {
   id: string;
@@ -51,6 +52,8 @@ interface Package {
   phone: string;
   package_type: number;
   month_year: string;
+  starts_on?: string | null;
+  expires_on?: string | null;
   sessions_used: number;
   reminder_sent: boolean;
   status: string;
@@ -64,26 +67,37 @@ function trainerTierLabel(tier: string | null | undefined): string {
   return tier === "other" ? "Any Trainer" : "Artemios";
 }
 
-function monthLabel(monthYear: string): string {
-  const [y, m] = monthYear.split("-");
-  return new Date(parseInt(y), parseInt(m) - 1, 1).toLocaleDateString("en-US", { month: "long", year: "numeric" });
+// A package's dates: its calendar month (bought before 2026-12-13), or its
+// 30 days from purchase (see src/lib/package-window.ts).
+function monthLabel(pkg: Package): string {
+  return isRollingPackage(pkg)
+    ? `${formatYmdShort(packageFirstDay(pkg))} – ${formatYmdShort(packageLastDay(pkg))}`
+    : packagePeriodLabel(pkg);
 }
 
-function expiryDate(monthYear: string): Date {
-  const [y, m] = monthYear.split("-");
-  return new Date(parseInt(y), parseInt(m), 0); // last day of month
+// Days from today (ET) to the last usable day: 0 on the last day, negative
+// once it has passed.
+function daysUntilExpiry(pkg: Package): number {
+  return daysBetweenYmd(etTodayYmd(), packageLastDay(pkg));
 }
 
-function daysUntilExpiry(monthYear: string): number {
-  const exp = expiryDate(monthYear);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  return Math.ceil((exp.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+function formatExpiry(pkg: Package): string {
+  return formatYmdShort(packageLastDay(pkg));
 }
 
-function formatExpiry(monthYear: string): string {
-  const d = expiryDate(monthYear);
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+// Every "YYYY-MM" a package's dates touch — a 30-day package bought mid-month
+// shows under both months in the month filter.
+function monthsOf(pkg: Package): string[] {
+  const out: string[] = [];
+  const last = packageLastDay(pkg).slice(0, 7);
+  let [y, m] = packageFirstDay(pkg).slice(0, 7).split("-").map(Number);
+  for (let guard = 0; guard < 24; guard++) {
+    const key = `${y}-${String(m).padStart(2, "0")}`;
+    out.push(key);
+    if (key >= last) break;
+    m++; if (m > 12) { m = 1; y++; }
+  }
+  return out;
 }
 
 export default function PackagesPage() {
@@ -204,12 +218,12 @@ export default function PackagesPage() {
   }
 
   const allMonths = useMemo(() => {
-    const months = [...new Set(packages.map((p) => p.month_year))].sort().reverse();
+    const months = [...new Set(packages.flatMap((p) => monthsOf(p)))].sort().reverse();
     return months;
   }, [packages]);
 
-  const liveCount = useMemo(() => packages.filter((p) => daysUntilExpiry(p.month_year) >= 0).length, [packages]);
-  const pastCount = useMemo(() => packages.filter((p) => daysUntilExpiry(p.month_year) < 0).length, [packages]);
+  const liveCount = useMemo(() => packages.filter((p) => daysUntilExpiry(p) >= 0).length, [packages]);
+  const pastCount = useMemo(() => packages.filter((p) => daysUntilExpiry(p) < 0).length, [packages]);
 
   const currentMonthYear = useMemo(() => {
     const now = new Date();
@@ -218,9 +232,9 @@ export default function PackagesPage() {
 
   const filtered = useMemo(() => {
     return packages.filter((p) => {
-      const isPast = daysUntilExpiry(p.month_year) < 0;
+      const isPast = daysUntilExpiry(p) < 0;
       if (isPast !== (pkgTab === "past")) return false;
-      if (monthFilter !== "all" && p.month_year !== monthFilter) return false;
+      if (monthFilter !== "all" && !monthsOf(p).includes(monthFilter)) return false;
       if (search.trim()) {
         // Same normalization as the admin Clients search — whitespace in
         // names and digits-only phone matching.
@@ -244,7 +258,7 @@ export default function PackagesPage() {
 
   function PackageCard({ pkg }: { pkg: Package }) {
     const remaining = pkg.package_type - pkg.sessions_used;
-    const days = daysUntilExpiry(pkg.month_year);
+    const days = daysUntilExpiry(pkg);
     const isExpired = days < 0;
     const isExpanded = expandedPkg === pkg.id;
     const sessions = pkgSessionsMap[pkg.id] || [];
@@ -292,13 +306,13 @@ export default function PackagesPage() {
 
         <div className="grid grid-cols-2 gap-3 text-xs">
           <div>
-            <p className="text-brown-500 uppercase tracking-wider mb-0.5">Month</p>
-            <p className="text-brown-200">{monthLabel(pkg.month_year)}</p>
+            <p className="text-brown-500 uppercase tracking-wider mb-0.5">{isRollingPackage(pkg) ? "Dates (30 days)" : "Month"}</p>
+            <p className="text-brown-200">{monthLabel(pkg)}</p>
           </div>
           <div>
             <p className="text-brown-500 uppercase tracking-wider mb-0.5">Expires</p>
             <p className={`font-medium ${isExpired ? "text-brown-500" : days <= 5 ? "text-red-400" : days <= 10 ? "text-orange-400" : "text-brown-200"}`}>
-              {formatExpiry(pkg.month_year)}
+              {formatExpiry(pkg)}
               {!isExpired && <span className="text-brown-500 ml-1">({days}d)</span>}
               {isExpired && <span className="text-brown-600 ml-1">(expired)</span>}
             </p>
@@ -400,7 +414,7 @@ export default function PackagesPage() {
             </Link>
             <div className="min-w-0">
               <p className="font-[family-name:var(--font-oswald)] text-base sm:text-xl font-bold tracking-wide text-mesa-dark leading-tight">ADMIN</p>
-              <p className="text-xs text-brown-500 leading-tight">Monthly Packages</p>
+              <p className="text-xs text-brown-500 leading-tight">Packages</p>
             </div>
           </div>
         </div>
@@ -514,7 +528,7 @@ export default function PackagesPage() {
                   onClick={() => setMonthFilter(m)}
                   className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${monthFilter === m ? "bg-mesa-accent text-white" : "border border-brown-700 text-brown-400 hover:text-white"}`}
                 >
-                  {monthLabel(m)}
+                  {packagePeriodLabel({ month_year: m })}
                 </button>
               ))}
             </div>
@@ -537,7 +551,7 @@ export default function PackagesPage() {
                 <tr>
                   <th className="px-4 py-3 text-left">Client</th>
                   <th className="px-4 py-3 text-left">Package</th>
-                  <th className="px-4 py-3 text-left">Month</th>
+                  <th className="px-4 py-3 text-left">Dates</th>
                   <th className="px-4 py-3 text-left">Expires</th>
                   <th className="px-4 py-3 text-left">Sessions</th>
                   <th className="px-4 py-3 text-left">Status</th>
@@ -550,7 +564,7 @@ export default function PackagesPage() {
                 )}
                 {filtered.map((pkg) => {
                   const remaining = pkg.package_type - pkg.sessions_used;
-                  const days = daysUntilExpiry(pkg.month_year);
+                  const days = daysUntilExpiry(pkg);
                   const isExpired = days < 0;
                   const isExpanded = expandedPkg === pkg.id;
                   const sessions = pkgSessionsMap[pkg.id] || [];
@@ -587,10 +601,10 @@ export default function PackagesPage() {
                           )}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-brown-300 whitespace-nowrap text-xs">{monthLabel(pkg.month_year)}</td>
+                      <td className="px-4 py-3 text-brown-300 whitespace-nowrap text-xs">{monthLabel(pkg)}</td>
                       <td className="px-4 py-3 whitespace-nowrap text-xs">
                         <div className={`font-medium ${isExpired ? "text-brown-500" : days <= 5 ? "text-red-400" : days <= 10 ? "text-orange-400" : "text-brown-200"}`}>
-                          {formatExpiry(pkg.month_year)}
+                          {formatExpiry(pkg)}
                         </div>
                         <div className="text-brown-500">
                           {isExpired ? "expired" : `${days}d left`}

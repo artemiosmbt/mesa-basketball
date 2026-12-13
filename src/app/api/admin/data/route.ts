@@ -101,7 +101,7 @@ export async function GET(req: NextRequest) {
 
       const [{ data: clientRegs }, { data: clientPackages }, { data: clientProfileRows }] = await Promise.all([
         clientQuery,
-        supabase.from("monthly_packages").select("id, email, package_type, month_year, is_paid").neq("status", "payment_abandoned"),
+        supabase.from("monthly_packages").select("id, email, package_type, month_year, starts_on, expires_on, is_paid").neq("status", "payment_abandoned"),
         // Single-row lookup for this one client — lets the client-detail view
         // show grade/DOB/video-consent from their profile without the
         // dashboard needing the site-wide profiles list loaded at all.
@@ -320,7 +320,7 @@ export async function GET(req: NextRequest) {
 
     const [{ data: calRegs }, { data: calPackages }] = await Promise.all([
       calQuery,
-      supabase.from("monthly_packages").select("id, email, package_type, month_year, is_paid").neq("status", "payment_abandoned"),
+      supabase.from("monthly_packages").select("id, email, package_type, month_year, starts_on, expires_on, is_paid").neq("status", "payment_abandoned"),
     ]);
     const shownCalRegs = (calRegs || []).filter(notFreshUnpaid);
     const enrichedCal = await attachComputedFields(supabase, shownCalRegs, calPackages || []);
@@ -355,7 +355,7 @@ export async function GET(req: NextRequest) {
 
     const [{ data: upcomingRegs }, { data: upcomingPackages }] = await Promise.all([
       upcomingQuery,
-      supabase.from("monthly_packages").select("id, email, package_type, month_year, is_paid").neq("status", "payment_abandoned"),
+      supabase.from("monthly_packages").select("id, email, package_type, month_year, starts_on, expires_on, is_paid").neq("status", "payment_abandoned"),
     ]);
     const enrichedUpcoming = await attachComputedFields(supabase, (upcomingRegs || []).filter(notFreshUnpaid), upcomingPackages || []);
     return NextResponse.json({ registrations: enrichedUpcoming });
@@ -512,7 +512,7 @@ export async function GET(req: NextRequest) {
 
     const [{ data: pastRegs }, { data: pastPackages }] = await Promise.all([
       fetchAllRows(buildPastQuery),
-      supabase.from("monthly_packages").select("id, email, package_type, month_year, is_paid").neq("status", "payment_abandoned"),
+      supabase.from("monthly_packages").select("id, email, package_type, month_year, starts_on, expires_on, is_paid").neq("status", "payment_abandoned"),
     ]);
     const enrichedPast = await attachComputedFields(supabase, pastRegs || [], pastPackages || []);
     return NextResponse.json({ registrations: enrichedPast, hasMore, lateFeeEvents: await feeEventsFor(supabase, pastRegs as { id: string }[] | null) });

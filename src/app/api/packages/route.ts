@@ -1,15 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
-import { enrollInPackage, getActivePackage, hasPendingOrActivePackage, isNewClient, findReferrerInfoByCode, attachPackageCheckoutSession, getAccountCreditBalance, deductAccountCredit, addAccountCredit } from "@/lib/supabase";
+import { enrollInPackage, getCurrentPackage, getActivePackages, getActivePackagesForDate, packagePurchaseBlocker, isNewClient, findReferrerInfoByCode, attachPackageCheckoutSession, getAccountCreditBalance, deductAccountCredit, addAccountCredit } from "@/lib/supabase";
 import { getStripe, buildCreditDiscount } from "@/lib/stripe";
 import { calcServiceFee, serviceFeeItemName, packagePrice, type TrainerTier } from "@/lib/pricing";
 import { resolveRequestEmail } from "@/lib/request-email";
 import { finalizePaidPackageEnrollment } from "@/lib/booking-finalize";
 import { ARTEMIOS_PACKAGES_AVAILABLE } from "@/lib/feature-flags";
+import { PACKAGE_DAYS, packageFirstDay, packageLastDay, rollingWindowFromPurchase, formatYmdShort, etTodayYmd } from "@/lib/package-window";
 
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { parentName, email: rawEmail, phone, packageType, monthYear, kids, referralCode, smsConsent, applyAccountCredit: rawApplyAccountCredit, trainerTier: rawTrainerTier } = body;
+    const { parentName, email: rawEmail, phone, packageType, kids, referralCode, smsConsent, applyAccountCredit: rawApplyAccountCredit, trainerTier: rawTrainerTier } = body;
     // Never trust a client-sent price for this — only the tier selection
     // itself, validated against a fixed set, with price always computed
     // server-side from it (see packagePrice below).
@@ -27,7 +28,9 @@ export async function POST(req: NextRequest) {
     const sessionEmail = await resolveRequestEmail(req);
     const applyAccountCredit = !!rawApplyAccountCredit && !!sessionEmail && sessionEmail === email;
 
-    if (!parentName || !email || !phone || !packageType || !monthYear) {
+    // Packages now run 30 days from purchase; a monthYear sent by a page
+    // loaded before that change is ignored.
+    if (!parentName || !email || !phone || !packageType) {
       return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
     }
 
@@ -43,15 +46,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Artemios isn't currently taking new package enrollments. Please choose Any Available Trainer instead." }, { status: 400 });
     }
 
-    // Block a second attempt for the same month whether the existing one is
-    // already active or still mid-checkout — otherwise two simultaneous
-    // Checkout Sessions could both complete and double-charge.
-    const alreadyHasOne = await hasPendingOrActivePackage(email, monthYear);
-    if (alreadyHasOne) {
-      return NextResponse.json(
-        { error: "You already have a package for this month." },
-        { status: 400 }
-      );
+    // One package at a time: a new one only once the current one is used up
+    // or past its last day, and never while another checkout is unpaid —
+    // otherwise two simultaneous Checkout Sessions could both complete and
+    // double-charge.
+    const blocker = await packagePurchaseBlocker(email);
+    if (blocker) {
+      return NextResponse.json({ error: blocker }, { status: 400 });
     }
 
     // Check referrer BEFORE enrolling — same eligibility rule as every other booking type:
@@ -88,7 +89,7 @@ export async function POST(req: NextRequest) {
     let id: string;
     try {
       ({ id } = await enrollInPackage({
-        email, parentName, phone, packageType, monthYear, totalPrice, trainerTier,
+        email, parentName, phone, packageType, totalPrice, trainerTier,
         ...(accountCreditApplied > 0 ? { appliedAccountCredit: accountCreditApplied } : {}),
       }));
     } catch (err) {
@@ -101,7 +102,7 @@ export async function POST(req: NextRequest) {
         );
       }
       if (err instanceof Error && err.message === "DUPLICATE_PACKAGE") {
-        return NextResponse.json({ error: "You already have a package for this month." }, { status: 400 });
+        return NextResponse.json({ error: "You already have a package checkout in progress. Finish it, or wait about 30 minutes for it to expire, then try again." }, { status: 400 });
       }
       throw err;
     }
@@ -147,7 +148,7 @@ export async function POST(req: NextRequest) {
         {
           price_data: {
             currency: "usd",
-            product_data: { name: `${packageType}-Session Monthly Package (${trainerTier === "other" ? "Any Available Trainer" : "Artemios"}) — ${monthYear}` },
+            product_data: { name: `${packageType}-Session Package (${trainerTier === "other" ? "Any Available Trainer" : "Artemios"}) — ${PACKAGE_DAYS} days, through ${formatYmdShort(rollingWindowFromPurchase().expires_on, "")}` },
             // Full pre-credit price — the discount coupon above handles the
             // credit deduction as its own line on Stripe's own page.
             unit_amount: Math.round(totalPrice * 100),
@@ -177,18 +178,33 @@ export async function POST(req: NextRequest) {
   }
 }
 
+// The signed-in client's package info for the booking page:
+//   ?date=<session date>  → the active packages a session that day can use
+//                           (soonest-ending first), as `packages`, plus the
+//                           first as `package`.
+//   (no date)             → their current package (running, or bought ahead).
+// Each comes with first_day/last_day so the page can show the countdown
+// and decide per date without knowing which kind of package it is.
 export async function GET(req: NextRequest) {
   try {
-    const monthYear = req.nextUrl.searchParams.get("monthYear");
-    if (!monthYear) {
-      return NextResponse.json({ error: "monthYear is required" }, { status: 400 });
-    }
-
     const email = await resolveRequestEmail(req);
     if (!email) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
-    const pkg = await getActivePackage(email, monthYear);
-    return NextResponse.json({ package: pkg });
+    const shape = <T extends { month_year: string; starts_on?: string | null; expires_on?: string | null }>(p: T) => ({ ...p, first_day: packageFirstDay(p), last_day: packageLastDay(p) });
+    // ?all=1 → every active package that hasn't ended, so the booking page
+    // can work out per session date which one (if any) covers it.
+    if (req.nextUrl.searchParams.get("all") === "1") {
+      const today = etTodayYmd();
+      const pkgs = (await getActivePackages(email)).filter((p) => packageLastDay(p) >= today).map(shape);
+      return NextResponse.json({ packages: pkgs });
+    }
+    const date = req.nextUrl.searchParams.get("date");
+    if (date) {
+      const pkgs = (await getActivePackagesForDate(email, date)).map(shape);
+      return NextResponse.json({ package: pkgs[0] ?? null, packages: pkgs });
+    }
+    const pkg = await getCurrentPackage(email);
+    return NextResponse.json({ package: pkg ? shape(pkg) : null });
   } catch (error) {
     console.error("Package lookup error:", error);
     return NextResponse.json({ error: "Lookup failed." }, { status: 500 });

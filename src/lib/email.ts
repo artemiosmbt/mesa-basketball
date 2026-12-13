@@ -1,7 +1,8 @@
 import { Resend } from "resend";
 import { calcServiceFee, fmtMoney, PRIVATE_RATE_BY_TIER, GROUP_PRIVATE_RATE_BY_TIER, getTrainerTier, REFERRAL_CREDIT_SESSION_PRICE } from "./pricing";
 import { formatTrainerForDisplay } from "./trainers";
-import { formatMonthYear, formatDateWithDay } from "./sms";
+import { formatDateWithDay } from "./sms";
+import { isRollingPackage, packageLastDay, packagePeriodLabel, formatYmdLong, PACKAGE_DAYS, type PackageWindowFields } from "./package-window";
 import { REFERRAL_PROGRAM_ENABLED } from "./feature-flags";
 import { buildUnsubscribeUrl } from "./unsubscribe";
 import { NEW_GYM, mentionsNewGym } from "./new-gym";
@@ -236,7 +237,7 @@ export async function sendRegistrationNotification(data: {
       <p><strong>Session:</strong> ${formatSessionDetailsForEmail(data.sessionDetails, data.sessionDetailsIsHtml)}</p>
       ${data.trainer && !data.suppressTrainerAndRateLines ? `<p><strong>Trainer:</strong> ${escapeHtml(data.trainer)}</p>` : ""}
       <p><strong>Total Participants:</strong> ${data.totalParticipants}</p>
-      ${isPackageBooking ? `<p><strong>Package:</strong> ${data.packageType}-session monthly plan — ${data.packageSessionsRemaining} session${data.packageSessionsRemaining !== 1 ? "s" : ""} remaining after this booking</p>` : ""}
+      ${isPackageBooking ? `<p><strong>Package:</strong> ${data.packageType}-session package — ${data.packageSessionsRemaining} session${data.packageSessionsRemaining !== 1 ? "s" : ""} remaining after this booking</p>` : ""}
       ${data.isFree && !isPackageBooking ? `<p><strong style="color: #d4af37;">${data.isFirstTime ? "First-Time Discount: 50% off applied" : `Referral Credit: $${REFERRAL_CREDIT_SESSION_PRICE} flat applied`}</strong></p>` : ""}
       ${data.accountCreditApplied && data.accountCreditApplied > 0 ? `<p><strong style="color: #93c5fd;">Account credit applied: $${fmtMoney(data.accountCreditApplied)}</strong></p>` : ""}
       ${data.amountCharged != null && data.amountCharged > 0 ? `<p><strong>Charged: $${fmtMoney(data.amountCharged + calcServiceFee(data.amountCharged))}</strong></p>` : ""}
@@ -249,8 +250,8 @@ export async function sendRegistrationNotification(data: {
   // Confirmation email to parent
   const packageNote = isPackageBooking
     ? `<p style="background: #162d5a; color: #d4af37; padding: 14px; border-radius: 8px; margin: 12px 0;">
-        <strong>This session is part of your ${data.packageType}-session monthly training package.</strong><br/>
-        <span style="font-size: 14px; opacity: 0.85;">You have <strong>${data.packageSessionsRemaining} session${data.packageSessionsRemaining !== 1 ? "s" : ""} remaining</strong> in your plan this month. Payment for your package was already arranged at enrollment — no additional payment is due for this session.</span>
+        <strong>This session is part of your ${data.packageType}-session training package.</strong><br/>
+        <span style="font-size: 14px; opacity: 0.85;">You have <strong>${data.packageSessionsRemaining} session${data.packageSessionsRemaining !== 1 ? "s" : ""} remaining</strong> in your package. Payment for your package was already arranged at enrollment — no additional payment is due for this session.</span>
        </p>`
     : "";
 
@@ -594,10 +595,10 @@ export async function sendCancellationNotification(data: {
   if (clientResult.error) console.error("Resend cancellation email error:", clientResult.error, "to:", data.email);
 }
 
-function lastDayOfMonth(monthYear: string): string {
-  const [year, month] = monthYear.split("-");
-  const d = new Date(parseInt(year), parseInt(month), 0);
-  return d.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" });
+// "Month: December 2026" for a calendar-month package (unchanged), or
+// "Valid: Dec 15, 2026 – Jan 14, 2027" for a 30-day one.
+function packagePeriodLine(p: PackageWindowFields): { label: string; value: string } {
+  return isRollingPackage(p) ? { label: "Valid", value: packagePeriodLabel(p) } : { label: "Month", value: packagePeriodLabel(p) };
 }
 
 export async function sendPackageConfirmation(data: {
@@ -605,15 +606,17 @@ export async function sendPackageConfirmation(data: {
   email: string;
   phone: string;
   packageType: number;
-  monthYear: string;
+  period: PackageWindowFields;
   totalPrice: number;
   appliedAccountCredit?: number;
   kids?: string;
   referralCode?: string;
 }) {
   const resend = getResend();
-  const monthLabel = formatMonthYear(data.monthYear);
-  const expiry = lastDayOfMonth(data.monthYear);
+  const rolling = isRollingPackage(data.period);
+  const monthLabel = packagePeriodLabel(data.period);
+  const periodLine = packagePeriodLine(data.period);
+  const expiry = formatYmdLong(packageLastDay(data.period));
   // This only ever sends once payment (or full credit coverage) has already
   // succeeded (see finalizePaidPackageEnrollment) — never claim payment is
   // still "due." The fee itself was computed on whatever was left AFTER
@@ -638,12 +641,12 @@ export async function sendPackageConfirmation(data: {
     to: ARTEMI_EMAIL,
     subject: `New Package Enrollment: ${data.parentName} — ${data.packageType} sessions (${monthLabel})`,
     html: `
-      <h2>New Monthly Package Enrollment</h2>
+      <h2>New Package Enrollment</h2>
       <p><strong>Parent:</strong> ${escapeHtml(data.parentName)}</p>
       <p><strong>Email:</strong> ${escapeHtml(data.email)}</p>
       <p><strong>Phone:</strong> ${escapeHtml(data.phone)}</p>
-      <p><strong>Package:</strong> ${data.packageType} sessions / month</p>
-      <p><strong>Month:</strong> ${monthLabel}</p>
+      <p><strong>Package:</strong> ${data.packageType} sessions${rolling ? ` / ${PACKAGE_DAYS} days` : " / month"}</p>
+      <p><strong>${periodLine.label}:</strong> ${periodLine.value}</p>
       <p><strong>Total:</strong> $${fmtMoney(totalWithFee)}</p>
       ${creditLine}
       ${chargedLabel}
@@ -661,21 +664,21 @@ export async function sendPackageConfirmation(data: {
     html: `
       <h2>You're enrolled!</h2>
       <p>Hi ${escapeHtml(data.parentName)},</p>
-      <p>Your <strong>${data.packageType}-session private training package</strong> for <strong>${monthLabel}</strong> is confirmed.</p>
+      <p>Your <strong>${data.packageType}-session private training package</strong> ${rolling ? `is confirmed. It's good for ${PACKAGE_DAYS} days, through <strong>${expiry}</strong>.` : `for <strong>${monthLabel}</strong> is confirmed.`}</p>
       <h3>Package Details</h3>
       <ul>
         <li><strong>Sessions:</strong> ${data.packageType} private sessions</li>
-        <li><strong>Month:</strong> ${monthLabel}</li>
+        <li><strong>${periodLine.label}:</strong> ${periodLine.value}</li>
         <li><strong>Sessions expire:</strong> ${expiry} — unused sessions do not carry over</li>
         <li><strong>Total price:</strong> $${fmtMoney(totalWithFee)}</li>
         ${appliedCredit > 0 ? `<li><strong>Account credit applied:</strong> $${fmtMoney(appliedCredit)}</li>` : ""}
       </ul>
       <p style="background: #162d5a; color: #d4af37; padding: 12px; border-radius: 8px; font-weight: bold; text-align: center;">${chargedToCard > 0 ? `Charged to your card: $${fmtMoney(chargedToCard)}` : "Fully covered by your account credit — no card was charged"}</p>
-      <p>Your next ${data.packageType} private session bookings this month are already covered — nothing further will be charged when you book them at <a href="${BASE_URL}/schedule" style="color: #d4af37; font-weight: bold;">mesabasketballtraining.com/schedule</a>, up to your package total.</p>
+      <p>Your next ${data.packageType} private session bookings ${rolling ? `through ${expiry}` : "this month"} are already covered — nothing further will be charged when you book them at <a href="${BASE_URL}/schedule" style="color: #d4af37; font-weight: bold;">mesabasketballtraining.com/schedule</a>, up to your package total.</p>
       <h3>Cancellation &amp; Rescheduling Policy</h3>
       <p>Cancelling or rescheduling a session within 24 hours forfeits that session from your package — no fee, but no refund or carryover either. If it was your last session in the package, rescheduling it requires paying full price for the new session (or you can simply cancel instead). <strong>No-shows without prior notice will be charged the full session fee.</strong></p>
       <h3>Track Your Sessions</h3>
-      <p><a href="${BASE_URL}/my-bookings" style="color: #d4af37; font-weight: bold;">View My Bookings</a> — check how many sessions you've used this month.</p>
+      <p><a href="${BASE_URL}/my-bookings" style="color: #d4af37; font-weight: bold;">View My Bookings</a> — check how many sessions you've used${rolling ? " and how many days are left" : " this month"}.</p>
       <br/>
       <p>Questions? Contact Artemios at (631) 599-1280 or <a href="mailto:artemios@mesabasketballtraining.com">artemios@mesabasketballtraining.com</a>.</p>
       <p>— Mesa Basketball Training</p>
@@ -691,11 +694,12 @@ export async function sendPackageCancellationNotification(data: {
   parentName: string;
   email: string;
   packageType: number;
-  monthYear: string;
+  period: PackageWindowFields;
   refundOutcome: StripeRefundOutcome;
 }) {
   const resend = getResend();
-  const monthLabel = formatMonthYear(data.monthYear);
+  const monthLabel = packagePeriodLabel(data.period);
+  const periodLine = packagePeriodLine(data.period);
   const moneyNote = moneyOutcomeHtml(data.refundOutcome, undefined, "");
   const adminSummary = adminMoneySummary(data.refundOutcome, undefined);
 
@@ -705,10 +709,10 @@ export async function sendPackageCancellationNotification(data: {
     to: ARTEMI_EMAIL,
     subject: `Package Cancelled: ${data.parentName}`,
     html: `
-      <h2>Monthly Package Cancelled</h2>
+      <h2>Package Cancelled</h2>
       <p><strong>Parent:</strong> ${escapeHtml(data.parentName)}</p>
-      <p><strong>Package:</strong> ${data.packageType} sessions / month</p>
-      <p><strong>Month:</strong> ${monthLabel}</p>
+      <p><strong>Package:</strong> ${data.packageType} sessions${isRollingPackage(data.period) ? ` / ${PACKAGE_DAYS} days` : " / month"}</p>
+      <p><strong>${periodLine.label}:</strong> ${periodLine.value}</p>
       ${adminSummary ? `<p><strong>${adminSummary}</strong></p>` : ""}
     `,
   });
@@ -739,11 +743,13 @@ export async function sendPackageReminder(data: {
   email: string;
   packageType: number;
   sessionsUsed: number;
-  monthYear: string;
+  period: PackageWindowFields;
 }) {
   const resend = getResend();
   const sessionsRemaining = data.packageType - data.sessionsUsed;
-  const monthLabel = formatMonthYear(data.monthYear);
+  const monthLabel = packagePeriodLabel(data.period);
+  const periodLine = packagePeriodLine(data.period);
+  const expiry = formatYmdLong(packageLastDay(data.period));
 
   // Reminder to parent
   const clientResult = await resend.emails.send({
@@ -753,7 +759,9 @@ export async function sendPackageReminder(data: {
     html: `
       <h2>Don't let your sessions go to waste!</h2>
       <p>Hey ${escapeHtml(data.parentName)},</p>
-      <p>Just a heads up — your <strong>${monthLabel}</strong> package has <strong>${sessionsRemaining} session${sessionsRemaining !== 1 ? "s" : ""} remaining</strong> and the month ends in 3 days.</p>
+      <p>Just a heads up — ${isRollingPackage(data.period)
+        ? `your package has <strong>${sessionsRemaining} session${sessionsRemaining !== 1 ? "s" : ""} remaining</strong> and expires in 3 days, on <strong>${expiry}</strong>.`
+        : `your <strong>${monthLabel}</strong> package has <strong>${sessionsRemaining} session${sessionsRemaining !== 1 ? "s" : ""} remaining</strong> and the month ends in 3 days.`}</p>
       <p>Don't let them go to waste! Book now and make the most of your training time.</p>
       <p><a href="${BASE_URL}/#private" style="color: #d4af37; font-weight: bold; font-size: 16px;">Book Your Remaining Sessions &rarr;</a></p>
       <br/>
@@ -771,7 +779,7 @@ export async function sendPackageReminder(data: {
     subject: `Package Reminder Sent: ${data.parentName} — ${sessionsRemaining} session(s) remaining`,
     html: `
       <p><strong>Parent:</strong> ${escapeHtml(data.parentName)} (${escapeHtml(data.email)})</p>
-      <p><strong>Month:</strong> ${monthLabel}</p>
+      <p><strong>${periodLine.label}:</strong> ${periodLine.value}</p>
       <p><strong>Sessions Used:</strong> ${data.sessionsUsed} / ${data.packageType}</p>
       <p><strong>Remaining:</strong> ${sessionsRemaining}</p>
       <p>A reminder email has been sent to the parent.</p>
@@ -1163,7 +1171,7 @@ export async function sendAbandonedPackageEmail(data: {
   email: string;
   phone?: string | null;
   packageType: number;
-  monthYear: string;
+  period: PackageWindowFields;
 }) {
   const resend = getResend();
   const result = await resend.emails.send({
@@ -1175,7 +1183,7 @@ export async function sendAbandonedPackageEmail(data: {
       <p><strong>Parent:</strong> ${escapeHtml(data.parentName)}</p>
       <p><strong>Email:</strong> ${escapeHtml(data.email)}</p>
       ${data.phone ? `<p><strong>Phone:</strong> ${escapeHtml(data.phone)}</p>` : ""}
-      <p><strong>Package:</strong> ${data.packageType}-session monthly plan — ${data.monthYear}</p>
+      <p><strong>Package:</strong> ${data.packageType}-session package — ${packagePeriodLabel(data.period)}</p>
       <p style="color: #999; font-size: 13px;">No charge was made and this package was never activated.</p>
     `,
   });

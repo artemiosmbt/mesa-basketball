@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { packageCoversDate } from "@/lib/package-window";
 import {
   getRegistrationByToken,
   cancelRegistration,
@@ -1187,7 +1188,7 @@ export async function PUT(
   // boolean below for the API response). Whether the NEW session is still
   // covered depends on whether the package has any capacity left AFTER that
   // forfeiture: if so, the new date is covered for free (so long as it's
-  // still the same month); if not — either a different month, or this
+  // still within the package's dates); if not — either past them, or this
   // really was their last session — it's priced and charged like a normal
   // new booking, same as buying a fresh session outright.
   let newPackageId: string | undefined;
@@ -1203,10 +1204,10 @@ export async function PUT(
     // check an "Any Available Trainer" package could silently cover an
     // Artemios session for free.
     if (oldPkg && newType === "private" && kidCount <= 3 && packageCoversTrainerTier(normalizeTrainerTier(oldPkg.trainer_tier), getTrainerTier(resolvedTrainer))) {
-      const d = new Date(bookedDate);
-      if (!isNaN(d.getTime())) {
-        const newMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-        if (newMonth === oldPkg.month_year) {
+      {
+        // Still inside the package's window — its calendar month, or its 30
+        // days for a package bought from 2026-12-13 on.
+        if (packageCoversDate(oldPkg, bookedDate)) {
           // The old row is still sitting "confirmed" right now (nothing's
           // been cancelled yet — see above), which this count would
           // otherwise treat as "used". For an ON-TIME reschedule that's
@@ -1223,7 +1224,7 @@ export async function PUT(
         }
       }
     }
-    // Different month, switched away from private, bumped to 4+ kids, or the
+    // Outside the package's dates, switched away from private, bumped to 4+ kids, or the
     // package has no capacity left (this was their last session) — the
     // package can't cover it, so price and charge the new session like a
     // normal booking rather than silently giving it away for free.

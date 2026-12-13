@@ -8,6 +8,7 @@ import { goToCheckout, watchForCheckoutReturn } from "@/lib/checkout-return";
 import { REFERRAL_PROGRAM_ENABLED, REFERRAL_CREDIT_REDEMPTION_ENABLED, NEW_CLIENT_DISCOUNT_ENABLED, ARTEMIOS_PACKAGES_AVAILABLE } from "@/lib/feature-flags";
 import { getTrainerBioSlug, getTrainerTier, normalizeTrainerTier, formatTrainerForDisplay, athleteTriggersCoachZNcaaNotice, COACH_Z_NCAA_NOTICE_MESSAGE, trainerNamesMatch, OWNER_TRAINER_NAME, ALL_TRAINER_NAMES, sortTrainerNames, type TrainerTier } from "@/lib/trainers";
 import { calcServiceFee, serviceFeeLabel, serviceFeeItemName, isPercentServiceFee, SERVICE_FEE_PERCENT_TEXT, packagePrice, PRIVATE_RATE_BY_TIER, GROUP_PRIVATE_RATE_BY_TIER, calcPrivatePrice as getPrivatePrice, REFERRAL_CREDIT_SESSION_PRICE, packageCoversTrainerTier } from "@/lib/pricing";
+import { PACKAGE_DAYS, formatYmdLong, rollingWindowFromPurchase, sessionDateYmd } from "@/lib/package-window";
 import { ALL_GRADES, normalizedAthleteName } from "@/lib/athletes";
 import { getSessionGender } from "@/lib/group-matching";
 import { isEarlyBirdActive, earlyBirdEndsLabel, isFullCampOnly, fullCampPrice, priceNumber } from "@/lib/camp-pricing";
@@ -956,17 +957,23 @@ export default function Home() {
     if (!modal.open || !isPrivate || effectiveGroup || !modal.bookedDate) { setPackageSessionsRemaining(0); setMismatchedPackageTier(null); return; }
     const trimmed = email.trim().toLowerCase();
     if (!trimmed || !trimmed.includes("@")) { setPackageSessionsRemaining(0); setMismatchedPackageTier(null); return; }
-    const d = new Date(modal.bookedDate);
-    if (isNaN(d.getTime())) { setPackageSessionsRemaining(0); setMismatchedPackageTier(null); return; }
-    const monthYear = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    const bookedDate = modal.bookedDate;
     let cancelled = false;
     sessionEmailMatches(trimmed).then((matches) => {
       if (cancelled) return;
       if (!matches) { setPackageSessionsRemaining(0); setMismatchedPackageTier(null); return; }
-      authedJsonFetch(`/api/packages?email=${encodeURIComponent(trimmed)}&monthYear=${monthYear}`)
+      // The packages a session on this date can use — a package's own
+      // calendar month, or its 30 days from purchase (server decides).
+      authedJsonFetch(`/api/packages?email=${encodeURIComponent(trimmed)}&date=${encodeURIComponent(bookedDate)}`)
         .then((d) => {
           if (cancelled) return;
-          const pkg = d.package as { package_type: number; sessions_used: number; trainer_tier?: string } | null;
+          const candidates = (d.packages || (d.package ? [d.package] : [])) as { package_type: number; sessions_used: number; trainer_tier?: string }[];
+          const bookedTierForPick = getTrainerTier(modal.bookedTrainer);
+          // Prefer one with sessions left that covers this trainer, same as
+          // the server's allocation; otherwise show the first for the warning.
+          const pkg = candidates.find((p) => p.sessions_used < p.package_type && packageCoversTrainerTier(normalizeTrainerTier(p.trainer_tier), bookedTierForPick))
+            ?? candidates.find((p) => p.sessions_used < p.package_type)
+            ?? candidates[0] ?? null;
           // Coverage is asymmetric, not a strict tier match (see
           // packageCoversTrainerTier) — an Artemios-tier package also covers
           // a substitute trainer, but an "Any Available Trainer" package
@@ -985,11 +992,11 @@ export default function Home() {
     return () => { cancelled = true; };
   }, [email, modal.open, modal.type, modal.bookedDate, modal.bookedTrainer, isGroupRate, kids.length]);
 
-  // Package coverage per month, keyed "YYYY-MM" — lets the private session
+  // The client's active packages with their dates — lets the private session
   // list itself say "Included in your package" instead of "From $150" for
-  // logged-in clients with sessions left, before they ever open the modal.
-  // (Populated further down, once timeWindows/userEmail are in scope.)
-  const [packageRemainingByMonth, setPackageRemainingByMonth] = useState<Record<string, { remaining: number; trainerTier: TrainerTier }>>({});
+  // logged-in clients with sessions left on that date, before they ever open
+  // the modal. (Populated further down, once userEmail is in scope.)
+  const [myPackages, setMyPackages] = useState<{ remaining: number; trainerTier: TrainerTier; firstDay: string; lastDay: string }[]>([]);
 
   const [recurringWeeks, setRecurringWeeks] = useState<
     { date: string; startTime: string; endTime: string; location: string; trainer: string; availableTrainers: string[]; selected: boolean }[]
@@ -1007,7 +1014,6 @@ export default function Home() {
   const pkgName = [pkgFirstName.trim(), pkgLastName.trim()].filter(Boolean).join(" ");
   const [pkgEmail, setPkgEmail] = useState("");
   const [pkgPhone, setPkgPhone] = useState("");
-  const [pkgMonth, setPkgMonth] = useState("");
   const [pkgReferralCode, setPkgReferralCode] = useState("");
   const [pkgReferralCodeError, setPkgReferralCodeError] = useState("");
   const [pkgReferralCodeChecking, setPkgReferralCodeChecking] = useState(false);
@@ -1172,23 +1178,9 @@ export default function Home() {
     });
   }, []);
 
-  const pkgMonthOptions = useMemo(() => {
-    const now = new Date();
-    const options = [];
-    for (let i = 0; i < 2; i++) {
-      const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
-      // toISOString() is always UTC — for anyone in a timezone ahead of UTC,
-      // local midnight on the 1st converts to the LAST day of the PREVIOUS
-      // month in UTC, so d.toISOString().substring(0,7) silently sent the
-      // wrong monthYear to the backend (confirmed from Athens: label said
-      // "August 2026", value was "2026-07"). Build the value from the same
-      // local Y/M the label already uses instead.
-      const value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      const label = d.toLocaleDateString("en-US", { month: "long", year: "numeric" });
-      options.push({ value, label });
-    }
-    return options;
-  }, []);
+  // A package bought now is good through this day (30 days after today, ET).
+  // The server stamps the real dates from the moment payment goes through.
+  const pkgLastDayLabel = formatYmdLong(rollingWindowFromPurchase().expires_on);
 
   const timeWindows = useMemo(() => {
     const windows = buildTimeWindows(privateSlots);
@@ -1196,35 +1188,22 @@ export default function Home() {
     return windows.flatMap((w) => subtractBookingsFromWindow(w, bookedSlots));
   }, [privateSlots, bookedSlots]);
 
-  const privateMonthYears = useMemo(() => {
-    const months = new Set<string>();
-    timeWindows.forEach((w) => {
-      if (w.endMins - w.startMins < 60) return;
-      const d = parseDateForDisplay(w.date);
-      months.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
-    });
-    return Array.from(months);
-  }, [timeWindows]);
-
   useEffect(() => {
-    if (!userEmail || privateMonthYears.length === 0) { setPackageRemainingByMonth({}); return; }
+    if (!userEmail) { setMyPackages([]); return; }
     let cancelled = false;
-    Promise.all(
-      privateMonthYears.map((monthYear) =>
-        authedJsonFetch(`/api/packages?email=${encodeURIComponent(userEmail)}&monthYear=${monthYear}`)
-          .then((d) => {
-            const pkg = d.package as { package_type: number; sessions_used: number; trainer_tier?: string } | null;
-            const trainerTier: TrainerTier = normalizeTrainerTier(pkg?.trainer_tier);
-            const remaining = pkg ? Math.max(0, pkg.package_type - pkg.sessions_used) : 0;
-            return [monthYear, { remaining, trainerTier }] as const;
-          })
-          .catch(() => [monthYear, { remaining: 0, trainerTier: "artemios" as TrainerTier }] as const)
-      )
-    ).then((entries) => {
-      if (!cancelled) setPackageRemainingByMonth(Object.fromEntries(entries));
-    });
+    authedJsonFetch(`/api/packages?email=${encodeURIComponent(userEmail)}&all=1`)
+      .then((d) => {
+        const pkgs = (d.packages || []) as { package_type: number; sessions_used: number; trainer_tier?: string; first_day: string; last_day: string }[];
+        if (!cancelled) setMyPackages(pkgs.map((p) => ({
+          remaining: Math.max(0, p.package_type - p.sessions_used),
+          trainerTier: normalizeTrainerTier(p.trainer_tier),
+          firstDay: p.first_day,
+          lastDay: p.last_day,
+        })));
+      })
+      .catch(() => { if (!cancelled) setMyPackages([]); });
     return () => { cancelled = true; };
-  }, [userEmail, privateMonthYears]);
+  }, [userEmail]);
 
   function updateWindowSelection(
     windowIdx: number,
@@ -1893,7 +1872,6 @@ export default function Home() {
           phone: pkgPhone,
           packageType: pkgModal.packageType,
           trainerTier: pkgModal.trainerTier,
-          monthYear: pkgMonth,
           kids: kidsStr,
           referralCode: pkgReferralCode.trim() || undefined,
           smsConsent,
@@ -1908,7 +1886,7 @@ export default function Home() {
         goToCheckout(data.checkoutUrl);
         return;
       } else {
-        setPkgResult({ success: true, message: `You're enrolled! Check your email for details. Book your ${pkgModal.packageType} private sessions for ${pkgMonthOptions.find(o => o.value === pkgMonth)?.label} and we'll track them automatically.${referralNote(!!data.referralApplied, pkgReferralCode)}` });
+        setPkgResult({ success: true, message: `You're enrolled! Check your email for details. Book your ${pkgModal.packageType} private sessions through ${pkgLastDayLabel} and we'll track them automatically.${referralNote(!!data.referralApplied, pkgReferralCode)}` });
         setPkgSubmitting(false);
       }
     } catch {
@@ -1972,7 +1950,26 @@ export default function Home() {
       // Package-covered dates need no payment at all — subtract them before
       // anything else (server allocates package coverage the same way,
       // first-come-first-served against the dates in order).
-      const packageCoveredCount = effectiveGroup ? 0 : Math.min(numDates, packageSessionsRemaining);
+      // With the signed-in client's packages loaded, count only dates that
+      // fall inside a package's own dates (a series can run past day 30 or
+      // past the month), drawing down the soonest-ending package first like
+      // the server; otherwise fall back to the booked date's package.
+      const packageCoveredCount = effectiveGroup ? 0 : (() => {
+        const ownEmail = !!userEmail && email.trim().toLowerCase() === userEmail.toLowerCase();
+        if (!ownEmail || myPackages.length === 0) return Math.min(numDates, packageSessionsRemaining);
+        const left = myPackages.map((p) => ({ ...p }));
+        const dates = [{ date: modal.bookedDate, trainer: modal.bookedTrainer }, ...recurringWeeks.filter((w) => w.selected).map((w) => ({ date: w.date, trainer: w.trainer }))];
+        let covered = 0;
+        for (const x of dates) {
+          const ymd = sessionDateYmd(x.date);
+          if (!ymd) continue;
+          const pkg = left
+            .filter((p) => p.remaining > 0 && ymd >= p.firstDay && ymd <= p.lastDay && packageCoversTrainerTier(p.trainerTier, getTrainerTier(x.trainer)))
+            .sort((a, b) => a.lastDay.localeCompare(b.lastDay))[0];
+          if (pkg) { pkg.remaining--; covered++; }
+        }
+        return covered;
+      })();
       const payableDates = numDates - packageCoveredCount;
       const items: { label: string; amount: number }[] = [];
       if (packageCoveredCount > 0) {
@@ -3073,15 +3070,15 @@ export default function Home() {
             </p>
           )}
 
-          {/* Monthly Packages */}
+          {/* Packages (30 days from purchase) */}
           <div className="mt-10 border-t border-brown-800 pt-8">
-            <h3 className="text-center text-xl font-bold">Monthly Packages</h3>
+            <h3 className="text-center text-xl font-bold">Training Packages</h3>
             <p className="mt-1 text-center text-sm text-brown-400">
-              Commit to one calendar month of training and save — private sessions only.
+              Commit to 30 days of training and save — private sessions only.
             </p>
             <p className="mt-1 text-center text-xs text-brown-500">Up to 3 players per package.</p>
             <p className="mt-1 text-center text-xs text-brown-500">
-              Each package covers a single calendar month you choose at enrollment — sessions don&apos;t carry over into the next month.
+              Each package is good for {PACKAGE_DAYS} days from the day you buy it — sessions don&apos;t carry over past that.
             </p>
             <p className="mt-1 text-center text-xs text-brown-500">
               Pick your trainer inside the enrollment form to see pricing.
@@ -3090,12 +3087,12 @@ export default function Home() {
               {/* 4-session */}
               <div className="rounded-xl border border-brown-700 bg-brown-900/40 p-5 text-center">
                 <p className="text-3xl font-bold text-mesa-accent">4-Pack</p>
-                <p className="mt-0.5 text-sm text-brown-300">4 sessions, one calendar month</p>
+                <p className="mt-0.5 text-sm text-brown-300">4 sessions, {PACKAGE_DAYS} days</p>
                 <div className="mt-3 rounded-lg bg-brown-800/50 p-3">
                   <p className="text-sm font-semibold text-green-400">Save vs. booking sessions individually</p>
                 </div>
                 <button
-                  onClick={() => { if (!userEmail) { setAuthPrompt(true); return; } setPkgModal({ open: true, packageType: 4, trainerTier: "other" }); setPkgFirstName(profileRef.current?.firstName ?? ""); setPkgLastName(profileRef.current?.lastName ?? ""); setPkgEmail(userEmail ?? ""); setPkgPhone(profileRef.current?.phone ?? ""); setPkgMonth(pkgMonthOptions[0]?.value || ""); setPkgResult(null); setKids(profileRef.current?.kids ?? [{ name: "", dob: "", grade: "", gender: "" }]); setPkgReferralCode(""); setPkgReferralCodeError(""); setPkgApplyAccountCredit(true); }}
+                  onClick={() => { if (!userEmail) { setAuthPrompt(true); return; } setPkgModal({ open: true, packageType: 4, trainerTier: "other" }); setPkgFirstName(profileRef.current?.firstName ?? ""); setPkgLastName(profileRef.current?.lastName ?? ""); setPkgEmail(userEmail ?? ""); setPkgPhone(profileRef.current?.phone ?? ""); setPkgResult(null); setKids(profileRef.current?.kids ?? [{ name: "", dob: "", grade: "", gender: "" }]); setPkgReferralCode(""); setPkgReferralCodeError(""); setPkgApplyAccountCredit(true); }}
                   className="mt-4 w-full rounded-lg bg-mesa-accent px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-yellow-600"
                 >
                   Enroll — 4 Sessions
@@ -3105,12 +3102,12 @@ export default function Home() {
               <div className="relative rounded-xl border border-mesa-accent/50 bg-brown-900/40 p-5 text-center">
                 <span className="absolute -top-3 left-1/2 -translate-x-1/2 rounded-full bg-mesa-accent px-3 py-0.5 text-xs font-bold text-white whitespace-nowrap">BEST VALUE</span>
                 <p className="text-3xl font-bold text-mesa-accent">8-Pack</p>
-                <p className="mt-0.5 text-sm text-brown-300">8 sessions, one calendar month</p>
+                <p className="mt-0.5 text-sm text-brown-300">8 sessions, {PACKAGE_DAYS} days</p>
                 <div className="mt-3 rounded-lg bg-brown-800/50 p-3">
                   <p className="text-sm font-semibold text-green-400">Save vs. booking sessions individually</p>
                 </div>
                 <button
-                  onClick={() => { if (!userEmail) { setAuthPrompt(true); return; } setPkgModal({ open: true, packageType: 8, trainerTier: "other" }); setPkgFirstName(profileRef.current?.firstName ?? ""); setPkgLastName(profileRef.current?.lastName ?? ""); setPkgEmail(userEmail ?? ""); setPkgPhone(profileRef.current?.phone ?? ""); setPkgMonth(pkgMonthOptions[0]?.value || ""); setPkgResult(null); setKids(profileRef.current?.kids ?? [{ name: "", dob: "", grade: "", gender: "" }]); setPkgReferralCode(""); setPkgReferralCodeError(""); setPkgApplyAccountCredit(true); }}
+                  onClick={() => { if (!userEmail) { setAuthPrompt(true); return; } setPkgModal({ open: true, packageType: 8, trainerTier: "other" }); setPkgFirstName(profileRef.current?.firstName ?? ""); setPkgLastName(profileRef.current?.lastName ?? ""); setPkgEmail(userEmail ?? ""); setPkgPhone(profileRef.current?.phone ?? ""); setPkgResult(null); setKids(profileRef.current?.kids ?? [{ name: "", dob: "", grade: "", gender: "" }]); setPkgReferralCode(""); setPkgReferralCodeError(""); setPkgApplyAccountCredit(true); }}
                   className="mt-4 w-full rounded-lg bg-mesa-accent px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-yellow-600"
                 >
                   Enroll — 8 Sessions
@@ -3118,7 +3115,7 @@ export default function Home() {
               </div>
             </div>
             <p className="mt-4 text-center text-xs text-brown-500">
-              Packages are good for the single calendar month you enroll in only — all sessions must be booked and completed within that month. Unused sessions expire at month&apos;s end and do not carry over or refund.
+              Packages are good for {PACKAGE_DAYS} days from the day you buy them — all sessions must be booked and completed within those {PACKAGE_DAYS} days. Unused sessions expire on the last day and do not carry over or refund. You can buy your next package once your sessions are used up or your {PACKAGE_DAYS} days have ended.
               Cancellations &amp; reschedules within 24 hours forfeit that session from your package — no fee, but no refund either. If it was your last session, rescheduling requires paying full price for the new one. No-shows without prior notice are charged the full session fee.
             </p>
           </div>
@@ -3238,8 +3235,12 @@ export default function Home() {
                   {visibleGroups.map((group) => {
                     const d = parseDateForDisplay(group.date);
                     const dayLabel = `${d.toLocaleDateString("en-US", { weekday: "long", timeZone: "America/New_York" })}, ${group.date}`;
-                    const groupMonthYear = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-                    const groupPackageInfo = packageRemainingByMonth[groupMonthYear];
+                    // Packages whose dates include this day, with sessions
+                    // left — soonest-ending first, as the server uses them.
+                    const groupYmd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+                    const groupPackages = myPackages
+                      .filter((p) => p.remaining > 0 && groupYmd >= p.firstDay && groupYmd <= p.lastDay)
+                      .sort((a, b) => a.lastDay.localeCompare(b.lastDay));
                     return (
                       <div key={group.key} className="rounded-xl border-2 border-brown-600 bg-brown-900/40 p-5 shadow-lg shadow-black/30">
                         <div className="mb-4">
@@ -3292,13 +3293,11 @@ export default function Home() {
                             // trainer actually offered on this card is
                             // covered, same "actually available" spirit as
                             // cheapestAvailablePrice just below.
-                            const groupPackageRemaining = groupPackageInfo && groupPackageInfo.remaining > 0 && (
-                              selectedTrainer
-                                ? packageCoversTrainerTier(groupPackageInfo.trainerTier, getTrainerTier(selectedTrainer))
-                                : window.trainers.some((t) => packageCoversTrainerTier(groupPackageInfo.trainerTier, getTrainerTier(t)))
-                            )
-                              ? groupPackageInfo.remaining
-                              : 0;
+                            const groupPackageRemaining = groupPackages
+                              .filter((p) => selectedTrainer
+                                ? packageCoversTrainerTier(p.trainerTier, getTrainerTier(selectedTrainer))
+                                : window.trainers.some((t) => packageCoversTrainerTier(p.trainerTier, getTrainerTier(t))))
+                              .reduce((sum, p) => sum + p.remaining, 0);
                             const durationOptions = getDurationOptions(sel.start, window.endMins);
                             const endTime = formatTimeFromMins(sel.start + sel.duration);
                             // Before a trainer is picked, "From $X" reflects
@@ -4593,15 +4592,10 @@ export default function Home() {
                   <label className="mb-1 block text-sm font-medium text-brown-300">Phone <span className="text-red-500">*</span></label>
                   <input type="tel" required value={pkgPhone} onChange={e => setPkgPhone(e.target.value)} className="w-full rounded-lg border border-brown-700 bg-brown-800 px-3 py-2 text-white placeholder-brown-500 focus:border-mesa-accent focus:outline-none" />
                 </div>
-                <div>
-                  <label className="mb-1 block text-sm font-medium text-brown-300">Calendar Month <span className="text-red-500">*</span></label>
-                  <select required value={pkgMonth} onChange={e => setPkgMonth(e.target.value)} className="w-full rounded-lg border border-brown-700 bg-brown-800 px-3 py-2 text-white focus:border-mesa-accent focus:outline-none">
-                    {pkgMonthOptions.map(opt => (
-                      <option key={opt.value} value={opt.value}>{opt.label}</option>
-                    ))}
-                  </select>
+                <div className="rounded-lg border border-brown-700 bg-brown-800/50 px-3 py-2">
+                  <p className="text-sm font-medium text-brown-200">Good for {PACKAGE_DAYS} days: today through {pkgLastDayLabel}</p>
                   <p className="mt-1 text-xs text-brown-500">
-                    All {pkgModal.packageType || 4} sessions must be used within this calendar month — they expire at month&apos;s end and won&apos;t carry over.
+                    All {pkgModal.packageType || 4} sessions must be used by {pkgLastDayLabel} — they expire after that and won&apos;t carry over.
                   </p>
                 </div>
                 {REFERRAL_PROGRAM_ENABLED && !isReturningClient && (
