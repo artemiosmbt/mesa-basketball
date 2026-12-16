@@ -13,10 +13,9 @@
 // 3. checkPairedTimeClashes — a sheet edit can still move people onto both
 //    sides (the sheet always wins and nothing is ever cancelled for it); the
 //    owner gets one text per clash.
-import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { getWeeklySchedule, getPrivateSlots, type WeeklySession, type PrivateSlot } from "@/lib/sheets";
-import { pendingPaymentGraceFilter } from "@/lib/supabase";
-import { fetchAllRows } from "@/lib/fetch-all";
+import { db, activeRowsOn } from "@/lib/paired-db";
+import { privateSlotsWithAuto, planAutoPrivates, applyAutoPlan } from "@/lib/auto-private";
 import { sendAdminSMS } from "@/lib/sms";
 import { todayET } from "@/lib/et-time";
 import { formatTrainerForDisplay } from "@/lib/trainers";
@@ -25,59 +24,25 @@ import {
   type PairedTime, type PairRow, type PairSide, type PairState, type SlotBooking,
 } from "@/lib/paired-times";
 
-let _sb: SupabaseClient | null = null;
-function db(): SupabaseClient {
-  if (!_sb) {
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL, key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-    if (!url || !key) throw new Error("Supabase not configured");
-    _sb = createClient(url, key, { auth: { persistSession: false } });
-  }
-  return _sb;
-}
-
 // How long a fresh claim counts on its own, before its booking row exists.
 // The booking row is written within seconds of the claim in the same request.
 export const CLAIM_FRESH_MS = 2 * 60 * 1000;
 
-export async function loadPairedTimes(sheets?: { weekly?: WeeklySession[]; privateSlots?: PrivateSlot[] }): Promise<PairedTime[]> {
-  const [weekly, privateSlots] = await Promise.all([
-    sheets?.weekly ?? getWeeklySchedule({ noCache: true }),
-    sheets?.privateSlots ?? getPrivateSlots({ noCache: true }),
-  ]);
-  return findPairedTimes(weekly, privateSlots);
-}
-
 /**
- * Active bookings (confirmed, or held while someone is paying) on the given
- * sheet dates. For past dates ("past"): the sessions that took place —
- * confirmed or no-show (a no-show still took the time).
+ * Every paired time: the sheets' own rows plus any private that auto-opened
+ * because its group still had no sign-ups 24 hours before it starts
+ * (auto-private.ts) — an auto-opened private pairs with its group exactly
+ * like one typed into the sheet.
  */
-async function activeRowsOn(dates: string[], past = false): Promise<PairRow[]> {
-  const unique = [...new Set(dates)];
-  if (!unique.length) return [];
-  const sb = db();
-  const { data, error } = await fetchAllRows(() => {
-    const q = sb
-      .from("registrations")
-      .select("id, type, booked_date, booked_start_time, booked_end_time, booked_trainer, parent_name, kids, total_participants")
-      .in("type", ["weekly", "private", "group-private"])
-      .in("booked_date", unique);
-    return past ? q.in("status", ["confirmed", "no_show"]) : q.or(pendingPaymentGraceFilter());
-  });
-  // Fail closed: the guard and the schedule filter would otherwise treat an
-  // unreadable database as "nobody booked", which opens both sides.
-  if (error) throw new Error(`Paired times: couldn't read bookings (${error.message})`);
-  return (data || []).map((r) => ({
-    id: r.id as string,
-    type: r.type as string,
-    date: r.booked_date as string,
-    startTime: r.booked_start_time as string,
-    endTime: r.booked_end_time as string,
-    trainer: r.booked_trainer as string,
-    parentName: r.parent_name as string,
-    kids: r.kids as string,
-    players: r.total_participants as number,
-  }));
+export async function loadPairedTimes(sheets?: { weekly?: WeeklySession[]; privateSlots?: PrivateSlot[] }, opts: { strict?: boolean } = {}): Promise<PairedTime[]> {
+  const weekly = sheets?.weekly ?? await getWeeklySchedule({ noCache: true });
+  const sheetSlots = sheets?.privateSlots ?? await getPrivateSlots({ noCache: true });
+  // strict (the booking guard): if auto-opened privates can't be worked out,
+  // throw, so the booking is refused rather than made without its pair's lock.
+  const privateSlots = opts.strict
+    ? applyAutoPlan(sheetSlots, await planAutoPrivates(weekly, sheetSlots))
+    : await privateSlotsWithAuto(weekly, sheetSlots);
+  return findPairedTimes(weekly, privateSlots);
 }
 
 export async function getPairStates(pairs: PairedTime[], opts: { past?: boolean } = {}): Promise<PairState[]> {
@@ -150,7 +115,7 @@ export async function guardPairedBooking(
   bookings: SlotBooking[],
   opts: { excludeRegistrationId?: string; pairs?: PairedTime[]; admin?: boolean } = {}
 ): Promise<string | null> {
-  const pairs = opts.pairs ?? await loadPairedTimes();
+  const pairs = opts.pairs ?? await loadPairedTimes(undefined, { strict: true });
   if (!pairs.length) return null;
   const wanted = new Map<string, { pair: PairedTime; side: PairSide }>();
   for (const b of bookings) {
@@ -243,7 +208,7 @@ export async function checkPairedTimeClashes(): Promise<{ clashes: number; texte
  */
 export async function groupsStillOffered(weekly: WeeklySession[], mode: "announce" | "calendar"): Promise<WeeklySession[]> {
   try {
-    const privateSlots = await getPrivateSlots({ noCache: true });
+    const privateSlots = await privateSlotsWithAuto(weekly, await getPrivateSlots({ noCache: true }));
     const pairs = findPairedTimes(weekly, privateSlots).filter(isUpcomingPair);
     if (!pairs.length) return weekly;
     const states = await getPairStates(pairs);

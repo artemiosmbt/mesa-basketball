@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { privateSlotsWithAuto } from "@/lib/auto-private";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { verifyDashboardAccess } from "@/lib/auth";
 import { requireTrainerNameConfigured, trainerScopeFilter, normalizeDropdownTrainer, deriveOwnClientEmails, scopeToOwnClients } from "@/lib/admin-data-scope";
@@ -427,8 +428,10 @@ export async function GET(req: NextRequest) {
     ]);
     // Paired times: the taken side isn't on a trainer's schedule either (it
     // won't happen). If bookings can't be read, show the sheet as it is.
-    const { weekly: weeklySessions, privateSlots: privateSlotsAll } = await pairedScheduleFilter(weeklyRaw, privateRaw)
-      .catch(() => ({ weekly: weeklyRaw, privateSlots: privateRaw }));
+    // Auto-opened privates show on the trainer's schedule like any other.
+    const privateWithAuto = await privateSlotsWithAuto(weeklyRaw, privateRaw);
+    const { weekly: weeklySessions, privateSlots: privateSlotsAll } = await pairedScheduleFilter(weeklyRaw, privateWithAuto)
+      .catch(() => ({ weekly: weeklyRaw, privateSlots: privateWithAuto }));
 
     const groupSessions = weeklySessions
       .filter((s) => s.date && s.startTime && rowIsUpcoming(s.date, s.startTime))

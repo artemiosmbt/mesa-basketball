@@ -11,7 +11,7 @@
  */
 import { test, mock } from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomUUID, generateKeyPairSync } from "node:crypto";
 
 // ============ fake database =================================================
 const UNIQUE = {
@@ -23,6 +23,7 @@ const UNIQUE = {
 // Column defaults the real tables fill in themselves.
 const DEFAULTS = { registrations: () => ({ manage_token: randomUUID(), status: "confirmed" }) };
 let tables = {};
+const failTables = new Set(); // reading these returns a database error
 let jitter = false;
 const pause = () => new Promise((r) => (jitter ? setTimeout(r, Math.random() * 3) : setImmediate(r)));
 const T = (name) => (tables[name] ||= []);
@@ -106,6 +107,7 @@ function query(name) {
   }
   async function run() {
     await pause();
+    if (failTables.has(name)) { await pause(); return { data: null, error: { message: `fake outage on ${name}` }, count: null, status: 500 }; }
     let data = null, error = null, cnt = null;
     if (op === "insert" || op === "upsert") {
       const rows = (Array.isArray(payload) ? payload : [payload]).map((v) => ({ id: randomUUID(), created_at: new Date().toISOString(), ...(DEFAULTS[name]?.() || {}), ...structuredClone(v) }));
@@ -175,14 +177,38 @@ mock.module("resend", { exports: { Resend: FakeResend } });
 const twilio = () => ({ messages: { create: async (m) => { calls.sms.push(m); return { sid: "s" }; } } });
 mock.module("twilio", { defaultExport: twilio });
 
-// ============ sheets served to fetch ============================================
+// ============ sheets served to fetch (CSV) and the Google Sheets API (writes) ====
+const SHEET_ID = "1NgUdYGbI2f3J5oy6ELoDR3kyQ4kZrnJAXSTRJWqJnAA", PRIVATE_GID = 2145208119;
+const PRIVATE_CSV = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/export?format=csv&gid=${PRIVATE_GID}`;
+const sheetWrites = [];
+let googleDown = false;
+function googleSheets(u, init = {}) {
+  const json = (o) => new Response(JSON.stringify(o), { headers: { "content-type": "application/json" } });
+  if (googleDown) return new Response(JSON.stringify({ error: { message: "The caller does not have permission" } }), { status: 403 });
+  if (u.includes("?fields=")) return json({ sheets: [{ properties: { sheetId: PRIVATE_GID, title: "Private Slots" } }] });
+  const asRow = (p) => [p.date, p.start, p.end, p.location, p.available === false ? "FALSE" : "TRUE", new Date(`${p.date} 12:00:00Z`).toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" }), p.trainer];
+  if (u.includes("/values/")) return json({ values: [["Date", "Start Time", "End Time", "Location", "Available", "Day of Week", "Trainer"], ...sheet.private.map(asRow)] });
+  if (u.endsWith(":batchUpdate")) {
+    const { requests } = JSON.parse(init.body);
+    sheetWrites.push(requests);
+    const at = requests[0].insertDimension.range.startIndex;
+    assert.ok(requests.length === 2 && requests[1].updateCells.start.rowIndex === at, "only insert one row + fill it");
+    const v = requests[1].updateCells.rows[0].values.map((c) => c.userEnteredValue.stringValue ?? c.userEnteredValue.boolValue);
+    sheet.private.splice(at - 1, 0, { date: v[0], start: v[1], end: v[2], location: v[3], available: v[4] !== "FALSE" && v[4] !== false, trainer: v[6] });
+    return json({});
+  }
+  throw new Error(`unexpected Google call ${u}`);
+}
+
 const sheet = { weekly: [], private: [] };
 const csvRow = (cells) => cells.map((c) => (String(c).includes(",") ? `"${c}"` : c)).join(",");
 const realFetch = globalThis.fetch;
 globalThis.fetch = async (url, init) => {
   const u = String(url);
   if (u === "https://sheets.test/weekly") return new Response(["Group,Date,Start Time,End Time,Location,Max Spots,Price,Day,Trainer", ...sheet.weekly.map((w) => csvRow([w.group, w.date, w.start, w.end, w.location, w.max ?? 8, w.price ?? 50, "Day", w.trainer]))].join("\n"));
-  if (u === "https://sheets.test/private") return new Response(["Date,Start Time,End Time,Location,Available,Day of Week,Trainer", ...sheet.private.map((p) => csvRow([p.date, p.start, p.end, p.location, p.available === false ? "FALSE" : "TRUE", "Day", p.trainer]))].join("\n"));
+  if (u.startsWith("https://oauth2.googleapis.com/token")) return new Response(JSON.stringify({ access_token: "tok", expires_in: 3600 }));
+  if (u.startsWith(`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}`)) return googleSheets(u, init);
+  if (u === PRIVATE_CSV) return new Response(["Date,Start Time,End Time,Location,Available,Day of Week,Trainer", ...sheet.private.map((p) => csvRow([p.date, p.start, p.end, p.location, p.available === false ? "FALSE" : "TRUE", "Day", p.trainer]))].join("\n"));
   if (u === "https://sheets.test/camps") return new Response("Name of Camp,Start Date\n");
   calls.stripe.push({ name: `fetch ${u}` });
   return new Response("{}", { status: 200 });
@@ -192,8 +218,9 @@ void realFetch;
 Object.assign(process.env, {
   NEXT_PUBLIC_SUPABASE_URL: "https://db.test", SUPABASE_SERVICE_ROLE_KEY: "fake", NEXT_PUBLIC_SUPABASE_ANON_KEY: "fake",
   STRIPE_SECRET_KEY: "sk_test_fake", RESEND_API_KEY: "re_fake", TWILIO_ACCOUNT_SID: "AC", TWILIO_AUTH_TOKEN: "x", TWILIO_PHONE_NUMBER: "+15550000000", ADMIN_PHONE_NUMBER: "+15551111111",
-  SHEET_CSV_WEEKLY_SCHEDULE: "https://sheets.test/weekly", SHEET_CSV_PRIVATE_SLOTS: "https://sheets.test/private", SHEET_CSV_CAMPS: "https://sheets.test/camps",
-  NEXT_PUBLIC_SITE_URL: "https://site.test",
+  SHEET_CSV_WEEKLY_SCHEDULE: "https://sheets.test/weekly", SHEET_CSV_PRIVATE_SLOTS: PRIVATE_CSV,
+  GOOGLE_SERVICE_ACCOUNT_EMAIL: "mesa-calendar@mesa-basketball.iam.gserviceaccount.com", GOOGLE_PRIVATE_KEY: generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }), SHEET_CSV_CAMPS: "https://sheets.test/camps",
+  NEXT_PUBLIC_SITE_URL: "https://site.test", CRON_SECRET: "cron-secret",
 });
 
 const { NextRequest } = await import("next/server");
@@ -202,6 +229,9 @@ const booking = await import("../src/app/api/booking/[token]/route.ts");
 const adminResched = await import("../src/app/api/admin/reschedule/route.ts");
 const schedule = await import("../src/app/api/schedule/route.ts");
 const adminData = await import("../src/app/api/admin/data/route.ts");
+const autoServer = await import("../src/lib/auto-private-server.ts");
+const cronSync = await import("../src/app/api/cron/detect-time-changes/route.ts");
+const dashSync = await import("../src/app/api/admin/sync-time-changes/route.ts");
 
 // ============ helpers ============================================================
 const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "America/New_York" });
@@ -213,7 +243,7 @@ function req(url, method, body, headers = {}) {
 }
 async function call(fn, r, params) { const res = await fn(r, params ? { params: Promise.resolve(params) } : undefined); return { status: res.status, body: await res.json() }; }
 function reset({ weekly, priv } = {}) {
-  tables = {}; jitter = false; calls.stripe.length = 0; calls.emails.length = 0; calls.sms.length = 0;
+  tables = {}; failTables.clear(); jitter = false; googleDown = false; sheetWrites.length = 0; calls.stripe.length = 0; calls.emails.length = 0; calls.sms.length = 0;
   sheet.weekly = weekly ?? [{ group: "HS Boys", date: D, start: "4:00 PM", end: "5:00 PM", location: LOC, trainer: JOE }, { group: "Other Group", date: D, start: "6:00 PM", end: "7:00 PM", location: LOC, trainer: JOE }];
   sheet.private = priv ?? [{ date: D, start: "3:00 PM", end: "4:00 PM", location: LOC, trainer: JOE }, { date: D, start: "4:00 PM", end: "5:00 PM", location: LOC, trainer: JOE }, { date: D, start: "5:00 PM", end: "6:00 PM", location: LOC, trainer: JOE }];
 }
@@ -431,4 +461,236 @@ test("Paired Times tab: owner sees every trainer's pairs, a trainer only their o
   assert.deepEqual(zain.body.upcoming.map((u) => u.pair.trainer), ["Zain Amjad"]);
   assert.equal((await view("elevated-token")).status, 403);
   assert.equal((await view("nobody")).status, 401);
+});
+
+// ============ auto-opened privates (group with no sign-ups 24 hours out) =============
+// A date/time in Eastern time, some hours from now, on the hour.
+function etAt(hoursFromNow) {
+  const ms = Math.floor((Date.now() + hoursFromNow * 36e5) / 36e5) * 36e5;
+  const p = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", year: "numeric", month: "long", day: "numeric", hour: "numeric", minute: "2-digit", hour12: true }).formatToParts(new Date(ms));
+  const get = (t) => p.find((x) => x.type === t).value;
+  return { date: `${get("month")} ${get("day")}, ${get("year")}`, time: `${get("hour")}:${get("minute")} ${get("dayPeriod")}` };
+}
+const settle = () => new Promise((r) => setTimeout(r, 60)); // the after-response sheet write
+function soonGroup(hours, trainer = JOE) {
+  const s = etAt(hours), e = etAt(hours + 1);
+  return { group: "HS Boys", date: s.date, start: s.time, end: e.time, location: LOC, trainer };
+}
+async function shownOn(date) {
+  const r = await call(schedule.GET, req("/api/schedule", "GET"));
+  return { groups: r.body.weeklySchedule.filter((w) => w.date === date).map((w) => w.startTime), privates: r.body.privateSlots.filter((p) => p.date === date).map((p) => p.startTime) };
+}
+const bookAt = (g, type) => type === "weekly"
+  ? call(register.POST, req("/api/register", "POST", { ...person(), type: "weekly", sessionDetails: "x", totalParticipants: 1, weeklySessions: [{ group: g.group, date: g.date, startTime: g.start, endTime: g.end, location: LOC, maxSpots: 8, price: 50, trainer: g.trainer }] }))
+  : call(register.POST, req("/api/register", "POST", { ...person(), type: "private", sessionDetails: "x", totalParticipants: 1, bookedDate: g.date, bookedStartTime: g.start, bookedEndTime: g.end, bookedLocation: LOC, bookedTrainer: g.trainer }));
+
+test("auto: a group with no sign-ups 20 hours out offers a private at once, and its sheet row is added once, in order", async () => {
+  const g = soonGroup(20);
+  reset({ weekly: [g], priv: [{ date: g.date, start: etAt(18).time, end: etAt(19).time, location: LOC, trainer: JOE }] });
+  const first = await shownOn(g.date);
+  assert.ok(first.privates.includes(g.start), "private offered on the very first load");
+  assert.deepEqual(first.groups, [g.start], "group still offered too");
+  await settle();
+  assert.equal(sheetWrites.length, 1, "row written once");
+  assert.deepEqual(sheet.private.map((p) => p.start), [etAt(18).time, g.start], "inserted after the earlier row");
+  for (let i = 0; i < 5; i++) assert.equal((await shownOn(g.date)).privates.filter((t) => t === g.start).length, 1, "never shown twice");
+  await settle();
+  assert.equal(sheetWrites.length, 1, "never written again");
+});
+
+test("auto: not before 24 hours; not when the group has a sign-up", async () => {
+  const far = soonGroup(30);
+  reset({ weekly: [far], priv: [] });
+  assert.deepEqual((await shownOn(far.date)).privates, []);
+  const g = soonGroup(20);
+  reset({ weekly: [g], priv: [] });
+  assert.equal((await bookAt(g, "weekly")).status, 200);
+  assert.deepEqual((await shownOn(g.date)).privates, [], "a group with a player opens no private");
+  await settle(); assert.equal(sheetWrites.length, 0);
+});
+
+test("auto: private booked → group gone and refused; then cancelled (late) → both open again", async () => {
+  const g = soonGroup(20);
+  reset({ weekly: [g], priv: [] });
+  await shownOn(g.date); await settle();
+  const p = await bookAt(g, "private");
+  assert.equal(p.status, 200, JSON.stringify(p.body));
+  confirmAll();
+  assert.deepEqual((await shownOn(g.date)).groups, [], "group hidden");
+  assert.equal((await bookAt(g, "weekly")).status, 400, "group refused");
+  assert.match(await autoServer.closedSideNote([{ type: "private", date: g.date, startTime: g.start, endTime: g.end, trainer: JOE }]), /Booked within 24 hrs: group closed/);
+  const tok = live("private")[0].manage_token;
+  const c = await call(booking.DELETE, req(`/api/booking/${tok}`, "DELETE", {}), { token: tok });
+  assert.ok(c.status < 300, JSON.stringify(c.body));
+  const after = await shownOn(g.date);
+  assert.deepEqual(after.groups, [g.start]); assert.ok(after.privates.includes(g.start));
+});
+
+test("auto: a group sign-up after the private opened takes it; the private goes away", async () => {
+  const g = soonGroup(20);
+  reset({ weekly: [g], priv: [] });
+  await shownOn(g.date); await settle();
+  assert.equal((await bookAt(g, "weekly")).status, 200);
+  confirmAll();
+  assert.ok(!(await shownOn(g.date)).privates.includes(g.start), "private hidden (its row stays in the sheet as a record)");
+  assert.equal(sheet.private.length, 1, "row kept");
+  T("paired_time_claims").forEach((x) => { x.claimed_at = new Date(Date.now() - 3 * 60000).toISOString(); });
+  assert.equal((await bookAt(g, "private")).status, 400, "private refused");
+  assert.match(await autoServer.closedSideNote([{ type: "weekly", date: g.date, startTime: g.start, endTime: g.end, trainer: JOE }]), /private closed/);
+  assert.equal((await bookAt(g, "weekly")).status, 200, "second player welcome");
+  confirmAll();
+  assert.equal(await autoServer.closedSideNote([{ type: "weekly", date: g.date, startTime: g.start, endTime: g.end, trainer: JOE }]), "", "the second player closed nothing");
+});
+
+test("auto: the owner deletes the row or marks it FALSE → gone from the site, never added back", async () => {
+  const g = soonGroup(20);
+  reset({ weekly: [g], priv: [] });
+  await shownOn(g.date); await settle();
+  sheet.private.splice(0, 1); // owner deletes it
+  T("auto_private_slots").forEach((m) => { m.written_at = new Date(Date.now() - 15 * 60000).toISOString(); });
+  assert.deepEqual((await shownOn(g.date)).privates, []);
+  assert.equal((await bookAt(g, "private")).status, 400);
+  await settle(); assert.equal(sheetWrites.length, 1, "not re-added");
+  const g2 = soonGroup(21);
+  reset({ weekly: [g2], priv: [] });
+  await shownOn(g2.date); await settle();
+  sheet.private[0].available = false; // owner unticks it
+  assert.deepEqual((await shownOn(g2.date)).privates, []);
+});
+
+test("auto: a booking made more than 24 hours ahead gets no note", async () => {
+  const g = soonGroup(40);
+  reset({ weekly: [g], priv: [{ date: g.date, start: g.start, end: g.end, location: LOC, trainer: JOE }] });
+  assert.equal((await bookAt(g, "private")).status, 200);
+  confirmAll();
+  assert.equal(await autoServer.closedSideNote([{ type: "private", date: g.date, startTime: g.start, endTime: g.end, trainer: JOE }]), "");
+});
+
+test("auto: private and group booked at the same instant on an auto-opened time → never both (40 runs)", async () => {
+  for (let i = 0; i < 40; i++) {
+    const g = soonGroup(20);
+    reset({ weekly: [g], priv: [] }); jitter = true;
+    const [a, b] = await Promise.all([bookAt(g, "private"), bookAt(g, "weekly")]);
+    assert.ok(!(a.status === 200 && b.status === 200), `run ${i}: both booked`);
+    assert.ok(a.status === 200 || b.status === 200, `run ${i}: nobody booked (${a.body.error} / ${b.body.error})`);
+    jitter = false; await settle();
+  }
+});
+
+test("auto: Google can't be written to (e.g. sheet not shared yet) → the private is still offered and bookable; one text to the owner", async () => {
+  const g = soonGroup(20);
+  reset({ weekly: [g], priv: [] });
+  googleDown = true;
+  assert.ok((await shownOn(g.date)).privates.includes(g.start));
+  await settle();
+  assert.equal(sheet.private.length, 0, "nothing written");
+  assert.equal(T("auto_private_slots")[0]?.state, "failed");
+  const p = await bookAt(g, "private");
+  assert.equal(p.status, 200, JSON.stringify(p.body));
+  confirmAll();
+  assert.equal((await bookAt(g, "weekly")).status, 400, "group refused");
+  assert.equal(calls.sms.filter((m) => /share the schedule sheet/.test(m.body)).length, 1);
+});
+
+// ---- the schedule syncs (daily job + dashboard) must never cancel or hand off a private booked on an auto-opened hour ----
+async function bookedAutoPrivate({ written }) {
+  const g = soonGroup(20);
+  // Zain also has a private slot at that hour: a careless sync would hand the booking to him.
+  reset({ weekly: [g], priv: [{ date: g.date, start: g.start, end: g.end, location: "Cherry Valley", trainer: "Zain Amjad" }] });
+  googleDown = !written;
+  await shownOn(g.date); await settle();
+  // (Zain's row overlaps Joe's hour? no: different trainer, so Joe's group still auto-opens)
+  const p = await bookAt(g, "private");
+  assert.equal(p.status, 200, JSON.stringify(p.body));
+  confirmAll();
+  return { g, reg: live("private")[0] };
+}
+const runSyncs = async () => {
+  const c = await call(cronSync.GET, req("/api/cron/detect-time-changes", "GET", undefined, { authorization: "Bearer cron-secret" }));
+  assert.ok(c.status < 300, `cron: ${JSON.stringify(c.body)}`);
+  const d = await call(dashSync.POST, req("/api/admin/sync-time-changes", "POST", {}, { authorization: `Bearer ${ADMIN_TOKEN}` }));
+  assert.ok(d.status < 300, `dashboard sync: ${JSON.stringify(d.body)}`);
+};
+
+test("syncs: a private booked on an auto-opened hour whose row never reached the sheet (Google refusing) stays booked, same trainer, same place", async () => {
+  const { reg } = await bookedAutoPrivate({ written: false });
+  assert.equal(sheet.private.filter((p) => p.trainer === JOE).length, 0, "no row in the sheet");
+  await runSyncs();
+  assert.equal(reg.status, "confirmed", "not cancelled");
+  assert.equal(reg.booked_trainer, JOE, "not handed to another trainer");
+  assert.equal(reg.booked_location, LOC);
+  assert.equal(calls.stripe.filter((c) => /refunds/.test(c.name)).length, 0, "no refund");
+});
+
+test("syncs: same once the row is in the sheet", async () => {
+  const { reg } = await bookedAutoPrivate({ written: true });
+  assert.equal(sheet.private.filter((p) => p.trainer === JOE).length, 1);
+  await runSyncs();
+  assert.equal(reg.status, "confirmed"); assert.equal(reg.booked_trainer, JOE);
+});
+
+test("syncs: if the auto-private list can't be read, private bookings are left alone", async () => {
+  const { reg } = await bookedAutoPrivate({ written: false });
+  failTables.add("auto_private_slots"); // the list can't be read
+  await runSyncs();
+  failTables.clear();
+  assert.equal(reg.status, "confirmed"); assert.equal(reg.booked_trainer, JOE);
+});
+
+test("syncs: a booked auto-opened private with its list row missing is still covered", async () => {
+  const { reg } = await bookedAutoPrivate({ written: false });
+  tables.auto_private_slots = []; // its list row gone
+  await runSyncs();
+  assert.equal(reg.status, "confirmed"); assert.equal(reg.booked_trainer, JOE);
+});
+
+test("syncs: the sheet is slow to show a booked auto-opened private's row (>10 min) → the booking is never cancelled", async () => {
+  const { reg } = await bookedAutoPrivate({ written: true });
+  sheet.private = sheet.private.filter((p) => p.trainer !== JOE); // the export hasn't shown it (or it was removed)
+  T("auto_private_slots").forEach((m) => { m.written_at = new Date(Date.now() - 30 * 60000).toISOString(); });
+  await runSyncs();
+  assert.equal(reg.status, "confirmed"); assert.equal(reg.booked_trainer, JOE);
+});
+
+test("guard: if auto-opened privates can't be worked out, a group booking on a time that may be paired is refused, not made unguarded", async () => {
+  const g = soonGroup(20);
+  reset({ weekly: [g], priv: [] });
+  failTables.add("auto_private_slots");
+  const r = await bookAt(g, "weekly");
+  failTables.clear();
+  assert.equal(r.status, 400);
+  assert.equal(live("weekly").length, 0);
+  assert.equal((await bookAt(g, "weekly")).status, 200, "works again once readable");
+});
+
+test("auto: the owner moves or deletes the group after its private auto-opened → the old auto row stays in the sheet but isn't offered; a booked one is kept", async () => {
+  const g = soonGroup(20);
+  reset({ weekly: [g], priv: [] });
+  await shownOn(g.date); await settle();
+  assert.equal(sheet.private.length, 1, "auto row written");
+  // Owner moves the group an hour later (still inside 24 hours).
+  const moved = soonGroup(21);
+  sheet.weekly = [moved];
+  const v = await shownOn(g.date);
+  assert.ok(!v.privates.includes(g.start), "old time not offered");
+  assert.ok(sheet.private.some((p) => p.start === g.start && p.trainer === JOE), "old row untouched in the sheet");
+  assert.equal((await bookAt(g, "private")).status, 400, "can't book the old time");
+  assert.ok((await shownOn(moved.date)).privates.includes(moved.start), "new time opens its own private");
+  await settle();
+  assert.deepEqual(sheet.private.map((p) => p.start).sort(), [g.start, moved.start].sort(), "new row added once; old one still there");
+  // Owner deletes the group entirely.
+  sheet.weekly = [];
+  const after = await shownOn(moved.date);
+  assert.ok(!after.privates.includes(moved.start) && !after.privates.includes(g.start), "neither orphaned row offered");
+  assert.equal(sheet.private.length, 2, "both rows still in the sheet");
+});
+
+test("auto: a private booked on an auto row stays a real slot even if its group is later moved", async () => {
+  const g = soonGroup(20);
+  reset({ weekly: [g], priv: [] });
+  await shownOn(g.date); await settle();
+  assert.equal((await bookAt(g, "private")).status, 200); confirmAll();
+  sheet.weekly = [soonGroup(22)];
+  await runSyncs();
+  assert.equal(live("private")[0].status, "confirmed");
 });

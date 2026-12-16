@@ -148,6 +148,20 @@ export async function getValues(spreadsheetId: string, range: string): Promise<u
   });
 }
 
+/** Read a range rendered a specific way: FORMATTED_VALUE is the text a person sees ("January 8, 2027"), UNFORMATTED_VALUE the raw cell (a date as a serial number). */
+export async function getValuesRendered(spreadsheetId: string, range: string, render: "FORMATTED_VALUE" | "UNFORMATTED_VALUE"): Promise<unknown[][]> {
+  return withRetry(async () => {
+    const token = await getToken();
+    const url = `${SHEETS_BASE}/${spreadsheetId}/values/${encodeURIComponent(range)}?valueRenderOption=${render}&dateTimeRenderOption=SERIAL_NUMBER`;
+    const resp = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    if (!resp.ok) {
+      throw new Error(`Sheets values.get failed (${resp.status}): ${await resp.text().catch(() => "")}`);
+    }
+    const json = await resp.json();
+    return json.values || [];
+  });
+}
+
 /** Overwrite a range with the given 2D array of values (row-major). */
 export async function updateValues(
   spreadsheetId: string,

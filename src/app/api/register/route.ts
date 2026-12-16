@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { allocatePackageCoverage } from "@/lib/package-coverage";
 import { getStripe, buildCreditDiscount } from "@/lib/stripe";
 import { calcServiceFee, serviceFeeItemName, fmtMoney, calcPrivatePrice, getTrainerTier, REFERRAL_CREDIT_SESSION_PRICE, volumeDiscountPct } from "@/lib/pricing";
-import { getWeeklySchedule, getCamps, isPrivateWindowOfferedByTrainer } from "@/lib/sheets";
+import { getWeeklySchedule, getCamps } from "@/lib/sheets";
 import { guardPairedBooking, loadPairedTimes } from "@/lib/paired-times-server";
+import { isPrivateWindowOffered, privateSlotsForBooking } from "@/lib/auto-private-server";
 import { fullCampPrice, isFullCampOnly, priceNumber } from "@/lib/camp-pricing";
 import { resolveRequestEmail } from "@/lib/request-email";
 import { NEW_CLIENT_DISCOUNT_ENABLED } from "@/lib/feature-flags";
@@ -288,7 +289,7 @@ export async function POST(req: NextRequest) {
       // (see paired-times-server.ts). Last check before anything is written or charged.
       const weeklyPairBlock = await guardPairedBooking(
         weeklySessions.map((s: { date: string; startTime: string; endTime: string }, i: number) => ({ type: "weekly", date: s.date, startTime: s.startTime, endTime: s.endTime, trainer: liveWeeklyMatches[i]!.trainer || "Artemios Gavalas" })),
-        { pairs: await loadPairedTimes({ weekly: liveWeeklySchedule }) }
+        { pairs: await loadPairedTimes({ weekly: liveWeeklySchedule }, { strict: true }).catch(() => null) ?? undefined }
       ).catch(() => "This session may have just been booked. Please refresh the page and try again.");
       if (weeklyPairBlock) {
         return NextResponse.json({ error: weeklyPairBlock }, { status: 400 });
@@ -767,10 +768,12 @@ export async function POST(req: NextRequest) {
       // substitute for a window only the higher-rate trainer actually
       // offers). The schedule page only ever HID an already-booked window
       // client-side; this is the real, authoritative guard.
+      // Sheet privates plus auto-opened ones (a group with no sign-ups 24 hours out), read once for all dates.
+      const offeredSlots = await privateSlotsForBooking({ write: true });
       const slotChecks = await Promise.all(
         privateSessions.map(async (s: { date: string; startTime: string; endTime: string; location: string; trainer: string }) => {
           const [offered, conflicting] = await Promise.all([
-            isPrivateWindowOfferedByTrainer(s.date, s.startTime, s.endTime, s.location, s.trainer),
+            isPrivateWindowOffered(s.date, s.startTime, s.endTime, s.location, s.trainer, offeredSlots),
             hasConflictingPrivateBooking(s.date, s.startTime, s.endTime, s.trainer),
           ]);
           return offered && !conflicting;
@@ -1078,7 +1081,7 @@ export async function POST(req: NextRequest) {
       // Same authoritative slot+trainer+conflict check as the multi-date
       // path above — see the comment there.
       const [slotOffered, slotConflicting] = await Promise.all([
-        isPrivateWindowOfferedByTrainer(bookedDate, bookedStartTime, bookedEndTime, bookedLocation, bookedTrainer),
+        isPrivateWindowOffered(bookedDate, bookedStartTime, bookedEndTime, bookedLocation, bookedTrainer),
         hasConflictingPrivateBooking(bookedDate, bookedStartTime, bookedEndTime, bookedTrainer),
       ]);
       if (!slotOffered || slotConflicting) {

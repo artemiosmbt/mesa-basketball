@@ -251,14 +251,17 @@ export async function isPrivateWindowOfferedByTrainer(
   startTime: string,
   endTime: string,
   location: string,
-  trainer: string
+  trainer: string,
+  // The slots to check against; by default the sheet's. Booking routes pass
+  // the sheet's plus auto-opened privates (auto-private-server.ts).
+  givenSlots?: PrivateSlot[]
 ): Promise<boolean> {
   // noCache: true — this is a real pricing/availability gate (trainer
   // determines price), not a display read, so it must never validate
   // against a stale up-to-60-second-old cached schedule. Mirrors the same
   // noCache choice register/route.ts makes for the weekly live-schedule
   // re-verification, for the same reason.
-  const slots = await getPrivateSlots({ noCache: true });
+  const slots = givenSlots ?? await getPrivateSlots({ noCache: true });
   const wantStart = parseTimeToMins(startTime);
   const wantEnd = parseTimeToMins(endTime);
   if (wantEnd <= wantStart) return false;

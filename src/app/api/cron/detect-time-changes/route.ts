@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { autoSlotsForSync } from "@/lib/auto-private";
+import { writeMissingAutoPrivateRows } from "@/lib/auto-private-server";
 import { checkPairedTimeClashes } from "@/lib/paired-times-server";
 import { verifyCronSecret } from "@/lib/auth";
 import { createClient } from "@supabase/supabase-js";
@@ -430,6 +432,21 @@ export async function GET(req: NextRequest) {
     console.error("detect-time-changes: confirmation re-fetch failed (private)", err);
   }
 
+  // Auto-opened privates (auto-private.ts) count as on the sheet even before
+  // their row shows up there. If that list can't be read, private bookings
+  // are left alone this run (no deletions, moves or reassignments).
+  const autoSlots = await autoSlotsForSync(sessions, privateSlots).catch((err) => {
+    console.error("detect-time-changes: couldn't read auto-opened privates; leaving private bookings alone this run", err);
+    return null;
+  });
+  if (autoSlots === null) {
+    privateSlots = [];
+    privateSlotsConfirm = null;
+  } else {
+    privateSlots = [...privateSlots, ...autoSlots];
+    if (privateSlotsConfirm !== null) privateSlotsConfirm = [...privateSlotsConfirm, ...autoSlots];
+  }
+
   const { data: allPrivateRegs } = await fetchAllRows(() => supabase
     .from("registrations")
     .select("*")
@@ -685,6 +702,8 @@ export async function GET(req: NextRequest) {
   // Paired times: after a sheet edit both sides of a pair may now be booked.
   // Never changes a booking; texts the owner once per clash.
   await checkPairedTimeClashes().catch((err) => console.error("Paired time clash check failed:", err));
+  // Auto-opened privates whose sheet row isn't written yet (nobody has loaded the site since). Never throws.
+  await writeMissingAutoPrivateRows();
 
   return NextResponse.json({
     checked: upcoming.length,

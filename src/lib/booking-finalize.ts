@@ -1,4 +1,5 @@
 import Stripe from "stripe";
+import { closedSideNote } from "@/lib/auto-private-server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { sendRegistrationNotification, sendReferralCreditNotification, sendRescheduleNotification, sendPackageConfirmation, sendAbandonedCheckoutEmail, sendAbandonedPackageEmail, sendPlayerUpdateNotification } from "@/lib/email";
 import { addPrivateSessionToCalendar, deletePrivateSessionFromCalendar, upsertGroupSessionCalendarEvent } from "@/lib/calendar";
@@ -528,7 +529,8 @@ export async function finalizeConfirmedPrivateBooking(params: FinalizePrivateBoo
     : "";
   const adminTrainerLine = isPrivateType && params.bookedTrainer ? `\nTrainer: ${params.bookedTrainer}` : "";
   const adminTypeLabel = params.type === "group-private" ? "group private" : "private";
-  await sendAdminSMS(`NEW BOOKING (paid): ${params.parentName}\n1 ${adminTypeLabel} session:\n${adminDateLine}${adminTrainerLine}\nPlayers: ${params.kids}${pkgAdminNote}${params.submittedReferralCode ? `\nRef code: ${params.submittedReferralCode} ${params.privateReferrer ? "✓ applied" : "✗ NOT applied"}` : ""}`).catch(() => {});
+  const closedNote = await closedSideNote([{ type: params.type, date: params.bookedDate, startTime: params.bookedStartTime, endTime: params.bookedEndTime, trainer: params.bookedTrainer }]);
+  await sendAdminSMS(`NEW BOOKING (paid): ${params.parentName}\n1 ${adminTypeLabel} session:\n${adminDateLine}${adminTrainerLine}\nPlayers: ${params.kids}${pkgAdminNote}${closedNote}${params.submittedReferralCode ? `\nRef code: ${params.submittedReferralCode} ${params.privateReferrer ? "✓ applied" : "✗ NOT applied"}` : ""}`).catch(() => {});
 
   if (isPrivateType && params.bookedDate && params.bookedStartTime) {
     await notifyTrainerOfNewBooking({
@@ -698,7 +700,8 @@ export async function finalizeConfirmedWeeklyBooking(params: FinalizeWeeklyBooki
   const adminLines = weeklySessions.map((s) =>
     `${formatDateWithDay(s.date)} | ${s.startTime}-${s.endTime}\nLocation: ${resolveLocationName(s.location)}${isMixedGroups ? `\nGroup: ${s.group}` : ""}${!weeklyAllSameTrainer && s.trainer ? `\nTrainer: ${formatTrainerForDisplay(s.trainer)}` : ""}`
   ).join("\n");
-  await sendAdminSMS(`NEW BOOKING (paid): ${params.parentName}\n${confirmLabel}:\n${adminLines}${weeklyTrainerLine}\nPlayers: ${params.kids}${params.submittedReferralCode ? `\nRef code: ${params.submittedReferralCode} ${weeklyReferrer ? "✓ applied" : "✗ NOT applied"}` : ""}`).catch(() => {});
+  const closedNote = await closedSideNote(weeklySessions.map((s) => ({ type: "weekly", date: s.date, startTime: s.startTime, endTime: s.endTime, trainer: s.trainer })));
+  await sendAdminSMS(`NEW BOOKING (paid): ${params.parentName}\n${confirmLabel}:\n${adminLines}${weeklyTrainerLine}\nPlayers: ${params.kids}${closedNote}${params.submittedReferralCode ? `\nRef code: ${params.submittedReferralCode} ${weeklyReferrer ? "✓ applied" : "✗ NOT applied"}` : ""}`).catch(() => {});
 
   // Notified per-session (not just weeklySessions[0]) since a single batch
   // can span more than one group with different trainers (e.g. a skills
@@ -1036,7 +1039,8 @@ export async function finalizeConfirmedPrivateSeriesBooking(params: FinalizePriv
   ).join("\n");
   const trainerLine = privateSessions[0]?.trainer && allSameTrainer ? `\nTrainer: ${formatTrainerForDisplay(privateSessions[0].trainer)}` : "";
   const adminTypeLabel = params.type === "group-private" ? "group private" : "private";
-  await sendAdminSMS(`NEW BOOKING (paid): ${params.parentName}\n${privateSessions.length} ${adminTypeLabel} sessions:\n${adminLines}${trainerLine}\nPlayers: ${params.kids}${params.submittedReferralCode ? `\nRef code: ${params.submittedReferralCode} ${params.privateReferrer ? "✓ applied" : "✗ NOT applied"}` : ""}`).catch(() => {});
+  const closedNote = await closedSideNote(privateSessions.map((s) => ({ type: params.type, date: s.date, startTime: s.startTime, endTime: s.endTime, trainer: s.trainer })));
+  await sendAdminSMS(`NEW BOOKING (paid): ${params.parentName}\n${privateSessions.length} ${adminTypeLabel} sessions:\n${adminLines}${trainerLine}\nPlayers: ${params.kids}${closedNote}${params.submittedReferralCode ? `\nRef code: ${params.submittedReferralCode} ${params.privateReferrer ? "✓ applied" : "✗ NOT applied"}` : ""}`).catch(() => {});
 
   if (isPrivateType) {
     // Per-session, not just privateSessions[0] — a recurring series can

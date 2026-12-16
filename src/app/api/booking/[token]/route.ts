@@ -35,7 +35,8 @@ import {
   sendRescheduleNotification,
   sendPlayerUpdateNotification,
 } from "@/lib/email";
-import { getCurrentSheetLocation, getWeeklySchedule, isPrivateWindowOfferedByTrainer } from "@/lib/sheets";
+import { getCurrentSheetLocation, getWeeklySchedule } from "@/lib/sheets";
+import { isPrivateWindowOffered, closedSideNote } from "@/lib/auto-private-server";
 import { guardPairedBooking } from "@/lib/paired-times-server";
 import { sendSMS, sendAdminSMS, formatDateWithDay, resolveLocationName } from "@/lib/sms";
 import { notifyTrainerOfCancellation, notifyTrainerOfReschedule, notifyTrainerOfNewBooking } from "@/lib/trainer-notify";
@@ -999,7 +1000,7 @@ export async function PUT(
       return NextResponse.json({ error: "Missing trainer for the new session" }, { status: 400 });
     }
     const [slotOffered, slotConflicting] = await Promise.all([
-      isPrivateWindowOfferedByTrainer(bookedDate, bookedStartTime, bookedEndTime, bookedLocation, resolvedTrainer),
+      isPrivateWindowOffered(bookedDate, bookedStartTime, bookedEndTime, bookedLocation, resolvedTrainer),
       hasConflictingPrivateBooking(bookedDate, bookedStartTime, bookedEndTime, resolvedTrainer),
     ]);
     if (!slotOffered || slotConflicting) {
@@ -1615,7 +1616,8 @@ export async function PUT(
       ? "\nPackage session — slot moved, no fee"
       : "";
   const adminForfeitNote = fullForfeitNoRefund ? "\nLate reschedule — fee consumed the full amount, new session charged in full" : "";
-  await sendAdminSMS(`RESCHEDULED: ${newParentName}\nFrom: ${reg.session_details}\nTo: ${newSessionDetails}${rescheduleTrainerLine}\nPlayers: ${kidsToUse}${refundOutcomeAdminText ? `\n${refundOutcomeAdminText}` : ""}${adminCreditNote}${adminPackageNote}${adminForfeitNote}`);
+  const closedNote = await closedSideNote([{ type: newType, date: bookedDate, startTime: bookedStartTime, endTime: bookedEndTime, trainer: resolvedTrainer }]);
+  await sendAdminSMS(`RESCHEDULED: ${newParentName}\nFrom: ${reg.session_details}\nTo: ${newSessionDetails}${rescheduleTrainerLine}\nPlayers: ${kidsToUse}${closedNote}${refundOutcomeAdminText ? `\n${refundOutcomeAdminText}` : ""}${adminCreditNote}${adminPackageNote}${adminForfeitNote}`);
 
   // Trainer-facing NEW-side notification only — the old trainer (if this
   // swapped trainers) was already notified right after the old booking was

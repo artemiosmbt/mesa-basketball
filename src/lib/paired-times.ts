@@ -47,7 +47,7 @@ export function dateToYmd(d: string | null | undefined): string | null {
 const norm = (s: string | null | undefined) => (s || "").toLowerCase().replace(/\s+/g, " ").trim();
 const trainerOf = (t: string | null | undefined) => (t || "").trim() || OWNER_TRAINER_NAME;
 
-function slotKey(date: string, startTime: string, endTime: string, location: string, trainer: string): string | null {
+export function slotKey(date: string, startTime: string, endTime: string, location: string, trainer: string): string | null {
   const ymd = dateToYmd(date), s = timeToMins(startTime), e = timeToMins(endTime);
   if (!ymd || s === null || e === null || e <= s || !norm(location)) return null;
   return `${ymd}|${s}|${e}|${norm(location)}|${normalizeTrainerNameForComparison(trainerOf(trainer))}`;

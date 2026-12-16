@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
+import { privateSlotsForBooking } from "@/lib/auto-private-server";
 import { getWeeklySchedule, getCamps, getPrivateSlots } from "@/lib/sheets";
 import { getBookedSlots, getGroupSessionEnrollment } from "@/lib/supabase";
 import { pairedScheduleFilter } from "@/lib/paired-times-server";
-import { findPairedTimes, hideTakenSides } from "@/lib/paired-times";
+import { findPairedTimes, hideTakenSides, dateToYmd, timeToMins } from "@/lib/paired-times";
 
 import {
   demoWeeklySchedule,
@@ -115,23 +116,32 @@ export async function GET(request: Request) {
 
     const et = getNowET();
 
+    // Auto-opened privates: a group with no sign-ups 24 hours before it
+    // starts offers a private at the same time (auto-private.ts). Added to
+    // the sheet's privates here; its sheet row is written after this
+    // response goes out, so the page never waits on Google.
+    const sheetPrivateSlots = privateSlots;
+    const privateSlotsAll = await privateSlotsForBooking({ weekly: weeklySchedule, sheetSlots: sheetPrivateSlots, write: true });
+
     // Paired times: the taken side of each pair is removed, for clients and
     // the admin reschedule picker alike (see paired-times.ts). If bookings
     // can't be read, both sides of every pair are hidden rather than risk
     // showing one that's taken.
     let shown: { weekly: typeof weeklySchedule; privateSlots: typeof privateSlots };
     try {
-      shown = await pairedScheduleFilter(weeklySchedule, privateSlots);
+      shown = await pairedScheduleFilter(weeklySchedule, privateSlotsAll);
     } catch (err) {
       console.error("Paired times filter failed; hiding every paired time:", err);
-      const all = findPairedTimes(weeklySchedule, privateSlots).map((pair) => ({ pair, groupRows: [{ id: "?", type: "weekly", date: pair.date, startTime: pair.startTime, trainer: pair.trainer }], privateRows: [{ id: "?", type: "private", date: pair.date, startTime: pair.startTime, endTime: pair.endTime, trainer: pair.trainer }], status: "clash" as const }));
-      shown = hideTakenSides(weeklySchedule, privateSlots, all);
+      const all = findPairedTimes(weeklySchedule, privateSlotsAll).map((pair) => ({ pair, groupRows: [{ id: "?", type: "weekly", date: pair.date, startTime: pair.startTime, trainer: pair.trainer }], privateRows: [{ id: "?", type: "private", date: pair.date, startTime: pair.startTime, endTime: pair.endTime, trainer: pair.trainer }], status: "clash" as const }));
+      shown = hideTakenSides(weeklySchedule, privateSlotsAll, all);
     }
 
     return NextResponse.json({
       weeklySchedule: shown.weekly.filter(s => isUpcoming(s.date, s.startTime, et) || (withLookback && isWithinOneDayLookback(s.date, et))),
       camps,
-      privateSlots: shown.privateSlots.filter(s => s.available && (isUpcoming(s.date, s.startTime, et) || (withLookback && isWithinOneDayLookback(s.date, et)))),
+      // Date/time order (the sheet's own order; auto-opened privates slot into it).
+      privateSlots: shown.privateSlots.filter(s => s.available && (isUpcoming(s.date, s.startTime, et) || (withLookback && isWithinOneDayLookback(s.date, et))))
+        .sort((a, b) => (dateToYmd(a.date) || "").localeCompare(dateToYmd(b.date) || "") || (timeToMins(a.startTime) ?? 0) - (timeToMins(b.startTime) ?? 0)),
       bookedSlots,
       groupEnrollment,
     });
