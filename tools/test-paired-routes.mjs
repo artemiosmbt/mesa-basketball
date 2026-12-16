@@ -887,3 +887,16 @@ test("trainer changed: booking follows the new trainer, owner told", async () =>
   assert.equal(reg.status, "confirmed"); assert.equal(reg.booked_trainer, "Zain Amjad");
   assert.ok(adminTexts().some((t) => /TRAINER REASSIGNED/.test(t)));
 });
+
+test("private row's time changed: booking untouched (no cancel, refund or message), owner texted", async () => {
+  reset({ priv: [{ date: D, start: "3:00 PM", end: "4:00 PM", location: LOC, trainer: JOE }] });
+  assert.equal((await bookPrivate("3:00 PM", "4:00 PM")).status, 200);
+  confirmAll();
+  const p = live("private")[0];
+  calls.sms.length = 0; calls.emails.length = 0; const r0 = refunds().length;
+  sheet.private[0].start = "5:00 PM"; sheet.private[0].end = "6:00 PM";
+  await runCron();
+  assert.equal(p.status, "confirmed"); assert.equal(p.booked_start_time, "3:00 PM"); assert.equal(p.booked_trainer, JOE);
+  assert.equal(refunds().length, r0); assert.equal(clientTexts().length, 0); assert.equal(calls.emails.length, 0);
+  assert.equal(adminTexts().filter((t) => /DON'T MATCH/.test(t)).length, 1);
+});
