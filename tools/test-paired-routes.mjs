@@ -663,26 +663,31 @@ test("guard: if auto-opened privates can't be worked out, a group booking on a t
   assert.equal((await bookAt(g, "weekly")).status, 200, "works again once readable");
 });
 
-test("auto: the owner moves or deletes the group after its private auto-opened → the old auto row stays in the sheet but isn't offered; a booked one is kept", async () => {
+test("auto: the owner deletes or moves the group after its private auto-opened → the private stays open (owner's rule)", async () => {
   const g = soonGroup(20);
   reset({ weekly: [g], priv: [] });
   await shownOn(g.date); await settle();
   assert.equal(sheet.private.length, 1, "auto row written");
-  // Owner moves the group an hour later (still inside 24 hours).
-  const moved = soonGroup(21);
-  sheet.weekly = [moved];
+  sheet.weekly = []; // owner deletes the group
   const v = await shownOn(g.date);
-  assert.ok(!v.privates.includes(g.start), "old time not offered");
-  assert.ok(sheet.private.some((p) => p.start === g.start && p.trainer === JOE), "old row untouched in the sheet");
-  assert.equal((await bookAt(g, "private")).status, 400, "can't book the old time");
-  assert.ok((await shownOn(moved.date)).privates.includes(moved.start), "new time opens its own private");
+  assert.deepEqual(v.groups, [], "group gone, not brought back");
+  assert.ok(v.privates.includes(g.start), "private still offered");
+  assert.equal((await bookAt(g, "private")).status, 200, "and bookable");
   await settle();
-  assert.deepEqual(sheet.private.map((p) => p.start).sort(), [g.start, moved.start].sort(), "new row added once; old one still there");
-  // Owner deletes the group entirely.
-  sheet.weekly = [];
-  const after = await shownOn(moved.date);
-  assert.ok(!after.privates.includes(moved.start) && !after.privates.includes(g.start), "neither orphaned row offered");
-  assert.equal(sheet.private.length, 2, "both rows still in the sheet");
+  assert.equal(sheetWrites.length, 1, "nothing added to the sheet");
+});
+
+test("auto: the owner deletes the private but keeps the group → group stays, private never comes back", async () => {
+  const g = soonGroup(20);
+  reset({ weekly: [g], priv: [] });
+  await shownOn(g.date); await settle();
+  sheet.private = [];
+  T("auto_private_slots").forEach((m) => { m.written_at = new Date(Date.now() - 15 * 60000).toISOString(); });
+  const v = await shownOn(g.date);
+  assert.deepEqual(v.groups, [g.start]);
+  assert.deepEqual(v.privates, []);
+  await settle();
+  assert.equal(sheetWrites.length, 1, "never re-added");
 });
 
 test("auto: a private booked on an auto row stays a real slot even if its group is later moved", async () => {

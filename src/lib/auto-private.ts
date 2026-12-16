@@ -119,54 +119,29 @@ export function asPrivateSlot(a: AutoSlot): PrivateSlot {
   return { id: `auto-${a.key}`, date: a.date, startTime: a.startTime, endTime: a.endTime, location: a.location, available: true, trainer: a.trainer };
 }
 
-/**
- * Sheet private rows the site itself added whose group is no longer at that
- * exact time (the owner moved, retimed, reassigned or deleted it). The row
- * stays in the sheet as a record — nothing is ever deleted — but it isn't
- * offered, unless a private is already booked on it.
- */
-export function orphanedAutoRows(weekly: WeeklySession[], sheetSlots: PrivateSlot[], autoKeys: Set<string>, activeRows: Parameters<typeof sideOfBooking>[1][]): Set<string> {
-  const groupKeys = new Set(weekly.filter((w) => w.group.trim()).map((w) => slotKey(w.date, w.startTime, w.endTime, w.location, (w.trainer || "").trim() || OWNER_TRAINER_NAME)));
-  const out = new Set<string>();
-  for (const p of sheetSlots) {
-    const key = slotKey(p.date, p.startTime, p.endTime, p.location, (p.trainer || "").trim() || OWNER_TRAINER_NAME);
-    if (!key || !autoKeys.has(key) || groupKeys.has(key)) continue;
-    const asPair: PairedTime = { key, date: p.date, startTime: p.startTime, endTime: p.endTime, location: p.location, trainer: p.trainer, groups: [] };
-    if (activeRows.some((r) => sideOfBooking(asPair, r) === "private")) continue;
-    out.add(key);
-  }
-  return out;
-}
-
-export async function planAutoPrivates(weekly: WeeklySession[], sheetSlots: PrivateSlot[], now = Date.now(), excludeRowIds: string[] = []): Promise<{ offer: AutoSlot[]; toWrite: AutoSlot[]; orphaned: Set<string> }> {
+export async function planAutoPrivates(weekly: WeeklySession[], sheetSlots: PrivateSlot[], now = Date.now(), excludeRowIds: string[] = []): Promise<{ offer: AutoSlot[]; toWrite: AutoSlot[] }> {
   const candidates = groupsInWindow(weekly, sheetSlots, now);
-  // Sheet rows within the window the site may have added itself (auto rows
-  // only ever exist for sessions within 24 hours of when they were added).
-  const soonSheet = sheetSlots.filter((p) => {
-    const start = sessionStartMs(p.date, p.startTime);
-    return start !== null && start > now && start - now <= AUTO_OPEN_BEFORE_MS;
-  });
-  const soonKeys = soonSheet.map((p) => slotKey(p.date, p.startTime, p.endTime, p.location, (p.trainer || "").trim() || OWNER_TRAINER_NAME)).filter((k): k is string => !!k);
-  if (!candidates.length && !soonKeys.length) return { offer: [], toWrite: [], orphaned: new Set() };
-  const keys = [...new Set([...candidates.map((c) => c.key), ...soonKeys])];
+  if (!candidates.length) return { offer: [], toWrite: [] };
   const [rows, markers] = await Promise.all([
-    activeRowsOn([...candidates.map((c) => c.date), ...soonSheet.map((p) => p.date)]).then((rs) => rs.filter((r) => !excludeRowIds.includes(r.id))),
+    activeRowsOn(candidates.map((c) => c.date)).then((rs) => rs.filter((r) => !excludeRowIds.includes(r.id))),
     (async () => {
-      const { data, error } = await db().from("auto_private_slots").select("slot_key, state, claim_token, updated_at, written_at").in("slot_key", keys);
+      const { data, error } = await db().from("auto_private_slots").select("slot_key, state, claim_token, updated_at, written_at").in("slot_key", candidates.map((c) => c.key));
       if (error) throw new Error(`Auto privates: couldn't read markers (${error.message})`);
       return (data || []) as AutoMarker[];
     })(),
   ]);
-  const orphaned = orphanedAutoRows(weekly, soonSheet, new Set(markers.map((m) => m.slot_key)), rows);
-  return { ...decideAutoPrivates(candidates, rows, markers, now), orphaned };
+  return decideAutoPrivates(candidates, rows, markers, now);
 }
 
-/** The final private slots: the sheet's minus orphaned auto rows, plus auto-opened ones. */
-export function applyAutoPlan(sheetSlots: PrivateSlot[], plan: { offer: AutoSlot[]; orphaned: Set<string> }): PrivateSlot[] {
-  const kept = plan.orphaned.size
-    ? sheetSlots.filter((p) => !plan.orphaned.has(slotKey(p.date, p.startTime, p.endTime, p.location, (p.trainer || "").trim() || OWNER_TRAINER_NAME) || ""))
-    : sheetSlots;
-  return plan.offer.length ? [...kept, ...plan.offer.map(asPrivateSlot)] : kept;
+/**
+ * The final private slots: the sheet's plus the auto-opened ones. Once a
+ * private's row is in the sheet it's the owner's like any other (owner,
+ * 2026-12-17): deleting the group leaves it open; deleting it leaves the
+ * group; deleting either never cancels a booking (the owner moves or
+ * cancels those in the admin first).
+ */
+export function applyAutoPlan(sheetSlots: PrivateSlot[], plan: { offer: AutoSlot[] }): PrivateSlot[] {
+  return plan.offer.length ? [...sheetSlots, ...plan.offer.map(asPrivateSlot)] : sheetSlots;
 }
 
 /**
