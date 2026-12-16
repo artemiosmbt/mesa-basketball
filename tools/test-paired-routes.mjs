@@ -694,3 +694,25 @@ test("auto: a private booked on an auto row stays a real slot even if its group 
   await runSyncs();
   assert.equal(live("private")[0].status, "confirmed");
 });
+
+test("auto: the owner already typed a private for the group's time → nothing added, nothing doubled; it's simply a paired time", async () => {
+  const g = soonGroup(20);
+  reset({ weekly: [g], priv: [{ date: g.date, start: g.start, end: g.end, location: LOC, trainer: JOE }] });
+  for (let i = 0; i < 3; i++) assert.deepEqual((await shownOn(g.date)).privates.filter((t) => t === g.start), [g.start], "shown once");
+  await settle();
+  assert.equal(sheetWrites.length, 0, "no row added");
+  assert.equal(sheet.private.length, 1, "only the owner's row");
+  assert.equal(T("auto_private_slots").length, 0, "not treated as auto-opened");
+  assert.equal((await bookAt(g, "private")).status, 200, "books like any private");
+  confirmAll();
+  assert.deepEqual((await shownOn(g.date)).groups, [], "group hidden: normal paired-time rule");
+});
+
+test("auto: the owner types the same private in while the site is about to add it → still only one row", async () => {
+  const g = soonGroup(20);
+  reset({ weekly: [g], priv: [] });
+  sheet.private.push({ date: g.date, start: g.start, end: g.end, location: LOC, trainer: JOE }); // typed in just now
+  await shownOn(g.date); await settle();
+  assert.equal(sheet.private.length, 1);
+  assert.equal(sheetWrites.length, 0);
+});
