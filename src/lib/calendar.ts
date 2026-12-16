@@ -296,7 +296,11 @@ async function deleteEvent(calendarId: string, token: string, eventId: string): 
  * Called by the calendar-sync cron to clean up stale events after schedule changes.
  */
 export async function deleteStaleGroupSessionEvents(
-  expectedTags: Set<string>
+  expectedTags: Set<string>,
+  // "date|start time" of sessions that still have bookings: their events are
+  // kept even if the session's row is gone from the sheet (owner's rule,
+  // 2026-12-17: a deleted row never touches a booked session).
+  bookedDateTimes: Set<string> = new Set()
 ): Promise<{ deleted: number }> {
   const calendarId = process.env.GOOGLE_CALENDAR_ID;
   const saEmail = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
@@ -336,6 +340,8 @@ export async function deleteStaleGroupSessionEvents(
     const match = item.description.match(/\[mesa-session:[^\]]+\]/);
     if (!match) continue;
     const tag = match[0];
+    const [tagDate, tagStart] = tag.slice("[mesa-session:".length, -1).split("|");
+    if (bookedDateTimes.has(`${tagDate}|${tagStart}`)) continue;
     if (!expectedTags.has(tag)) {
       await deleteEvent(calendarId, token, item.id);
       deleted++;

@@ -2,19 +2,16 @@ import { NextRequest, NextResponse } from "next/server";
 import { autoSlotsForSync } from "@/lib/auto-private";
 import { writeMissingAutoPrivateRows } from "@/lib/auto-private-server";
 import { checkPairedTimeClashes } from "@/lib/paired-times-server";
+import { notifySheetMismatches, notifySheetReview } from "@/lib/sheet-mismatch";
 import { verifyCronSecret } from "@/lib/auth";
 import { createClient } from "@supabase/supabase-js";
 import { getWeeklySchedule, getPrivateSlots } from "@/lib/sheets";
-import { deletePrivateSessionFromCalendar } from "@/lib/calendar";
 import { buildWeeklyPlan, findWeeklyTrainerReassignments, claimWeeklyTrainerReassignment, regGroupKey } from "@/lib/weekly-schedule-matching";
 import { parseTimeMins, intervalsCoverRange, findPrivateTrainerReassignments, claimPrivateTrainerReassignment, findPrivateLocationChanges, claimPrivateLocationChange } from "@/lib/private-schedule-matching";
 import { notifyPrivateLocationChange } from "@/lib/private-location-notify";
-import { sendCancellationNotification } from "@/lib/email";
 import { applyWeeklyTimeChanges } from "@/lib/weekly-time-change";
-import { sendSMS, sendAdminSMS, formatDateWithDay, resolveLocationName } from "@/lib/sms";
-import { addAccountCredit, addReferralCredit, countPackageSessionsUsed, setPackageSessions, getPackageById } from "@/lib/supabase";
-import { issueStripeRefund, resolvedSessionPrice, type StripeRefundResult } from "@/lib/booking-finalize";
-import { fmtMoney } from "@/lib/pricing";
+import { sendAdminSMS, resolveLocationName } from "@/lib/sms";
+import { getPackageById } from "@/lib/supabase";
 import { notifyTrainerOfCancellation, notifyTrainerOfNewBooking } from "@/lib/trainer-notify";
 import { getTrainerTier, normalizeTrainerTier, packageCoversTrainerTier } from "@/lib/trainers";
 import { fetchAllRows } from "@/lib/fetch-all";
@@ -23,83 +20,6 @@ import { fetchAllRows } from "@/lib/fetch-all";
 // them; the move can't be redone, so the run must not be cut off before
 // everyone is told (the platform default is far shorter).
 export const maxDuration = 60;
-
-// A session the trainer removed from the schedule is never the client's
-// fault — this is always treated as an on-time cancellation (full refund,
-// never a late fee), unlike every client-initiated cancel path. Mirrors the
-// on-time-cancel branch in booking/[token]/route.ts's DELETE handler.
-async function refundTrainerCancelledBooking(r: {
-  id: string;
-  email: string;
-  manage_token: string;
-  session_details: string | null;
-  used_referral_credit: boolean | null;
-  applied_account_credit: number | null;
-  is_paid: boolean | null;
-  stripe_payment_intent_id: string | null;
-  package_id: string | null;
-  session_price: number | null;
-  is_free: boolean | null;
-  type: string;
-  booked_trainer?: string | null;
-}): Promise<{ stripeRefundResult?: StripeRefundResult; cancelCredit?: number }> {
-  if (r.used_referral_credit && r.email) {
-    await addReferralCredit(r.email).catch(() => {});
-  }
-  if (r.applied_account_credit && r.email) {
-    await addAccountCredit(r.email, r.applied_account_credit).catch(() => {});
-  }
-  let stripeRefundResult: StripeRefundResult | undefined;
-  let cancelCredit: number | undefined;
-  const wasPaid = !!r.is_paid || !!r.stripe_payment_intent_id;
-  if (wasPaid && r.email) {
-    const paidAmount = Math.max(0, resolvedSessionPrice({ session_price: r.session_price, is_free: !!r.is_free, used_referral_credit: r.used_referral_credit, type: r.type, booked_trainer: r.booked_trainer }) - (r.applied_account_credit || 0));
-    if (paidAmount > 0) {
-      if (r.stripe_payment_intent_id) {
-        stripeRefundResult = await issueStripeRefund({
-          email: r.email,
-          manageToken: r.manage_token,
-          paymentIntentId: r.stripe_payment_intent_id,
-          amountDollars: paidAmount,
-          sessionLabel: r.session_details || "",
-        }).catch((err) => {
-          console.error("Trainer-deletion refund failed for", r.email, err);
-          return { refundedAmount: 0, creditedAmount: 0, failed: true };
-        });
-      } else {
-        await addAccountCredit(r.email, paidAmount).catch(() => {});
-        cancelCredit = paidAmount;
-      }
-    }
-  }
-  if (r.package_id) {
-    try {
-      const used = await countPackageSessionsUsed(r.package_id);
-      await setPackageSessions(r.package_id, used);
-    } catch (err) {
-      console.error("Package usage recompute failed (trainer-deleted session):", err);
-    }
-  }
-  return { stripeRefundResult, cancelCredit };
-}
-
-// SMS suffix describing what happened to the client's money, so a
-// trainer-deleted-session cancellation SMS never goes out silent about a
-// refund/credit that Stripe or the account balance already reflects.
-function refundSmsLine(result: { stripeRefundResult?: StripeRefundResult; cancelCredit?: number }): string {
-  if (result.stripeRefundResult) {
-    const { refundedAmount, creditedAmount, failed } = result.stripeRefundResult;
-    if (failed) return "\nYour refund is being processed — you'll receive a separate confirmation once it's complete.";
-    const parts: string[] = [];
-    if (refundedAmount > 0) parts.push(`$${fmtMoney(refundedAmount)} refunded to your card`);
-    if (creditedAmount > 0) parts.push(`$${fmtMoney(creditedAmount)} credited to your account`);
-    return parts.length > 0 ? `\n${parts.join(", ")}.` : "";
-  }
-  if (result.cancelCredit && result.cancelCredit > 0) {
-    return `\n$${fmtMoney(result.cancelCredit)} credited to your account.`;
-  }
-  return "";
-}
 
 // A private booking's start/end time is NOT guaranteed to match any single
 // raw sheet row — the booking page merges consecutive same-day/location/
@@ -241,27 +161,16 @@ export async function GET(req: NextRequest) {
   const firstPlan = buildWeeklyPlan(upcoming, weeklyRegsUpcoming, sessions);
   const confirmPlan = upcomingConfirm === null ? null : buildWeeklyPlan(upcomingConfirm, weeklyRegsUpcoming, confirmSessions);
   const confirmedDeletionIds = confirmPlan === null ? new Set<string>() : new Set(confirmPlan.deletions.map((r) => r.id));
-  let weeklyDeletions = confirmPlan === null ? [] : firstPlan.deletions.filter((r) => confirmedDeletionIds.has(r.id));
+  const weeklyDeletionCandidates = firstPlan.deletions.filter((r) => confirmedDeletionIds.has(r.id));
 
-  // Many sessions vanishing in one run is far more likely an accident (rows
-  // deleted or overwritten by mistake, a sort gone wrong) than real
-  // cancellations: don't cancel anyone, ask Artemios instead.
-  const deletedSessionKeys = new Set(weeklyDeletions.map((r) => `${r.booked_date}|${regGroupKey(r)}|${r.booked_start_time}`));
-  if (deletedSessionKeys.size > 3) {
-    await sendAdminSMS(
-      `NEEDS MANUAL REVIEW:\n${deletedSessionKeys.size} group sessions (${weeklyDeletions.length} bookings) disappeared from the sheet at once. Nothing was cancelled or refunded. If you really removed them, cancel them from the admin dashboard; if not, put the rows back.`
-    ).catch((err) => console.error("Mass-deletion admin SMS failed:", err));
-    weeklyDeletions = [];
-  }
+  // Owner's rule (2026-12-17): a group row deleted from the sheet never
+  // cancels, refunds or messages anyone; its bookings are listed in one text
+  // to the owner instead (sheet-mismatch.ts), below with the privates.
+  const weeklyDeletions = confirmPlan === null ? [] : weeklyDeletionCandidates;
 
-  if (firstPlan.ambiguous.length > 0) {
-    const summary = firstPlan.ambiguous
-      .map((a) => `• ${a.date} "${a.group}" — ${a.regCount} booking${a.regCount !== 1 ? "s" : ""}`)
-      .join("\n");
-    await sendAdminSMS(
-      `NEEDS MANUAL REVIEW:\nThese bookings don't match their session's row on the sheet, and it isn't certain which row they belong to (or the row looks mid-edit or renamed):\n${summary}\nNothing was cancelled, refunded or moved. Check them in the admin dashboard.`
-    ).catch((err) => console.error("Ambiguous-weekly-change admin SMS failed:", err));
-  }
+  // Sent once per case (not on every sheet edit); see sheet-mismatch.ts.
+  await notifySheetReview(firstPlan.ambiguous, { complete: confirmPlan !== null });
+
 
   // Moves each changed session's players to the new time in one statement,
   // and notifies them and the trainer (see applyWeeklyTimeChanges).
@@ -328,91 +237,6 @@ export async function GET(req: NextRequest) {
   }
   if (trainerSyncSummary.length > 0) {
     await sendAdminSMS(`TRAINER REASSIGNED:\n${trainerSyncSummary.join("\n")}`);
-  }
-
-  const deletedFound: { session: string; date: string; count: number }[] = [];
-  const cancelledKeys = new Map<string, number>(); // key → index in deletedFound
-  let cancelEmailsSent = 0;
-  let cancelSmsSent = 0;
-
-  for (const r of weeklyDeletions) {
-    // Track for admin summary
-    const summaryKey = `${r.booked_date}|${r.booked_start_time}`;
-    if (!cancelledKeys.has(summaryKey)) {
-      cancelledKeys.set(summaryKey, deletedFound.length);
-      deletedFound.push({
-        session: (r.session_details || "").split(" — ")[0].trim() || "Group Session",
-        date: r.booked_date,
-        count: 0,
-      });
-    }
-    deletedFound[cancelledKeys.get(summaryKey)!].count++;
-
-    // Conditional on status still being "confirmed" — same guard
-    // cancelRegistration (the client's own cancel path) already uses.
-    // Without it, a client cancelling their own booking at the same moment
-    // this cron independently sees the sheet row gone would let BOTH paths
-    // run their full refund flow on the same registration: the client's own
-    // cancel issues a real Stripe refund, then this write (racing in
-    // unguarded) would still succeed, and refundTrainerCancelledBooking
-    // below would re-credit referral/account credit and attempt a second
-    // Stripe refund — Stripe rejects the over-refund, but the fallback path
-    // then credits the whole "shortfall" to account credit anyway, so the
-    // client ends up refunded twice through two different channels.
-    const { data: claimedRows } = await supabase
-      .from("registrations")
-      .update({ status: "cancelled", is_late_cancel: false })
-      .eq("id", r.id)
-      .eq("status", "confirmed")
-      .select("id");
-    if (!claimedRows || claimedRows.length === 0) {
-      deletedFound[cancelledKeys.get(summaryKey)!].count--; // wasn't actually ours to cancel — keep the admin summary accurate
-      continue;
-    }
-
-    const moneyResult = await refundTrainerCancelledBooking(r);
-
-    try {
-      await sendCancellationNotification({
-        parentName: r.parent_name,
-        email: r.email,
-        sessionDetails: r.session_details || "",
-        sessionType: r.type,
-        isLateCancel: false,
-        stripeRefundResult: moneyResult.stripeRefundResult,
-        cancelCredit: moneyResult.cancelCredit,
-      });
-      cancelEmailsSent++;
-    } catch (err) {
-      console.error("Deletion cancel email failed for", r.email, err);
-    }
-
-    if (r.sms_consent && r.phone) {
-      const dateStr = formatDateWithDay(r.booked_date);
-      const locName = resolveLocationName(r.booked_location || "");
-      const timeStr = `${r.booked_start_time}${r.booked_end_time ? `-${r.booked_end_time}` : ""}`;
-      try {
-        await sendSMS(
-          r.phone,
-          `CANCELLED\nMesa Basketball: ${(r.session_details || "").split(" — ")[0].trim()} on ${dateStr}\nTime: ${timeStr}${locName ? `\nLocation: ${locName}` : ""}\nSession cancelled by trainer.${refundSmsLine(moneyResult)}\nQuestions? (631) 599-1280\nReply STOP to opt out.`
-        );
-        cancelSmsSent++;
-      } catch (err) {
-        console.error("Deletion cancel SMS failed for", r.phone, err);
-      }
-    }
-
-    if (r.booked_date && r.booked_start_time && r.booked_trainer) {
-      await notifyTrainerOfCancellation({
-        trainer: r.booked_trainer,
-        parentName: r.parent_name,
-        sessionLabel: r.booked_group || (r.session_details || "").split(" — ")[0].trim() || "Group Session",
-        date: r.booked_date,
-        startTime: r.booked_start_time,
-        endTime: r.booked_end_time || r.booked_start_time,
-        location: r.booked_location || "",
-      }).catch((err) => console.error("Trainer cancellation notify failed (weekly deletion):", err));
-    }
   }
 
   // === DELETION DETECTION — PRIVATE SESSIONS ===
@@ -527,6 +351,10 @@ export async function GET(req: NextRequest) {
     ).catch((err) => console.error("Private location-change admin SMS failed:", err));
   }
 
+  // Private bookings whose time is gone from the sheet: never cancelled,
+  // refunded or messaged (owner's rule, see above); listed in the owner's
+  // text, and left out of trainer reassignment below.
+  const missingPrivates: NonNullable<typeof allPrivateRegs> = [];
   const cancelledPrivateIds = new Set<string>();
   for (const r of (allPrivateRegs || [])) {
     if (!r.booked_date || !sessionIsUpcoming(r.booked_date, r.booked_start_time || "")) continue;
@@ -534,105 +362,15 @@ export async function GET(req: NextRequest) {
     const existsInConfirmRead = privateSlotsConfirm === null ? true : privateBookingStillOnSheet(r, privateSlotsConfirm);
     if (existsInFirstRead || existsInConfirmRead) continue;
     cancelledPrivateIds.add(r.id);
-
-    const summaryKey = `${r.booked_date}|${r.booked_start_time}`;
-    if (!cancelledKeys.has(summaryKey)) {
-      cancelledKeys.set(summaryKey, deletedFound.length);
-      deletedFound.push({
-        session: (r.session_details || "").split(" — ")[0].trim() || "Private Session",
-        date: r.booked_date,
-        count: 0,
-      });
-    }
-    deletedFound[cancelledKeys.get(summaryKey)!].count++;
-
-    // Conditional on status still being "confirmed" — same guard as the
-    // weekly-deletion loop above (see its comment for the double-refund
-    // scenario this closes: a client cancelling their own session at the
-    // same moment this cron independently sees it gone from the sheet).
-    const { data: claimedPrivateRows } = await supabase
-      .from("registrations")
-      .update({ status: "cancelled", is_late_cancel: false })
-      .eq("id", r.id)
-      .eq("status", "confirmed")
-      .select("id");
-    if (!claimedPrivateRows || claimedPrivateRows.length === 0) {
-      // Leave it in cancelledPrivateIds (already added above) — whoever else
-      // changed it also means it's no longer "confirmed" either way, so it
-      // should stay excluded from the trainer-reassignment pass below.
-      deletedFound[cancelledKeys.get(summaryKey)!].count--;
-      continue;
-    }
-
-    // Every other cancellation path in this codebase (client cancel, admin
-    // cancel/delete, admin reschedule) removes the private session's Google
-    // Calendar event here — this trainer-deletion path was the one place
-    // that never did, so a session auto-cancelled by this cron stayed on
-    // the calendar forever (there's no daily reconciliation cron for
-    // private events like there is for weekly/camp events).
-    try {
-      await deletePrivateSessionFromCalendar({ email: r.email, bookedDate: r.booked_date, bookedStartTime: r.booked_start_time });
-    } catch (err) {
-      console.error("Calendar cleanup failed for trainer-deleted private session", r.email, err);
-    }
-
-    const moneyResult = await refundTrainerCancelledBooking(r);
-
-    try {
-      await sendCancellationNotification({
-        parentName: r.parent_name,
-        email: r.email,
-        sessionDetails: r.session_details || "",
-        sessionType: r.type,
-        isLateCancel: false,
-        stripeRefundResult: moneyResult.stripeRefundResult,
-        cancelCredit: moneyResult.cancelCredit,
-      });
-      cancelEmailsSent++;
-    } catch (err) {
-      console.error("Deletion cancel email failed for", r.email, err);
-    }
-
-    if (r.sms_consent && r.phone) {
-      const dateStr = formatDateWithDay(r.booked_date);
-      const locName = resolveLocationName(r.booked_location || "");
-      const timeStr = `${r.booked_start_time}${r.booked_end_time ? `-${r.booked_end_time}` : ""}`;
-      try {
-        await sendSMS(
-          r.phone,
-          `CANCELLED\nMesa Basketball: Private Session on ${dateStr}\nTime: ${timeStr}${locName ? `\nLocation: ${locName}` : ""}\nSession cancelled by trainer.${refundSmsLine(moneyResult)}\nQuestions? (631) 599-1280\nReply STOP to opt out.`
-        );
-        cancelSmsSent++;
-      } catch (err) {
-        console.error("Deletion cancel SMS failed for", r.phone, err);
-      }
-    }
-
-    if (r.booked_trainer) {
-      await notifyTrainerOfCancellation({
-        trainer: r.booked_trainer,
-        parentName: r.parent_name,
-        sessionLabel: r.type === "group-private" ? "Group Private Session" : "Private Session",
-        date: r.booked_date,
-        startTime: r.booked_start_time,
-        endTime: r.booked_end_time || r.booked_start_time,
-        location: r.booked_location || "",
-      }).catch((err) => console.error("Trainer cancellation notify failed (private deletion):", err));
-    }
+    missingPrivates.push(r);
   }
 
-  if (deletedFound.length > 0) {
-    const summary = deletedFound
-      .map((d) => `• ${d.session} on ${d.date} (${d.count} booking${d.count !== 1 ? "s" : ""})`)
-      .join("\n");
-    try {
-      await sendAdminSMS(
-        `SESSIONS CANCELLED (deleted from sheet):\n${summary}\n${cancelEmailsSent} email${cancelEmailsSent !== 1 ? "s" : ""}, ${cancelSmsSent} SMS sent`
-      );
-    } catch (err) {
-      console.error("Admin deletion SMS failed:", err);
-    }
-  }
+  // One text to the owner about every booking whose session row is gone.
+  // "complete" only when every sheet read this run was sound, so a flaky
+  // read never makes an old alert look fixed (and text again later).
+  await notifySheetMismatches([...weeklyDeletions, ...missingPrivates], {
+    complete: confirmPlan !== null && privateSlotsConfirm !== null && autoSlots !== null,
+  });
 
   // === TRAINER REASSIGNMENT — PRIVATE SESSIONS (quiet, internal-only) ===
   // Same "something came up, need someone to cover" scenario as the weekly
@@ -711,8 +449,6 @@ export async function GET(req: NextRequest) {
     totalRegistrantsNotified,
     totalEmailsSent,
     totalSmsSent,
-    deletedFound,
-    cancelEmailsSent,
-    cancelSmsSent,
+    sheetMismatches: weeklyDeletions.length + missingPrivates.length,
   });
 }

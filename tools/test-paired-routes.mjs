@@ -232,6 +232,7 @@ const adminData = await import("../src/app/api/admin/data/route.ts");
 const autoServer = await import("../src/lib/auto-private-server.ts");
 const cronSync = await import("../src/app/api/cron/detect-time-changes/route.ts");
 const dashSync = await import("../src/app/api/admin/sync-time-changes/route.ts");
+const adminCancel = await import("../src/app/api/admin/cancel/route.ts");
 
 // ============ helpers ============================================================
 const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "America/New_York" });
@@ -720,4 +721,116 @@ test("auto: the owner types the same private in while the site is about to add i
   await shownOn(g.date); await settle();
   assert.equal(sheet.private.length, 1);
   assert.equal(sheetWrites.length, 0);
+});
+
+// ---- owner's rule: a row deleted from the sheet never cancels, refunds or messages anyone ----
+const adminTexts = () => calls.sms.filter((m) => m.to === "+15551111111").map((m) => m.body);
+const clientTexts = () => calls.sms.filter((m) => m.to !== "+15551111111");
+const refunds = () => calls.stripe.filter((c) => /refunds\.create/.test(c.name));
+const runCron = async () => {
+  const c = await call(cronSync.GET, req("/api/cron/detect-time-changes", "GET", undefined, { authorization: "Bearer cron-secret" }));
+  assert.ok(c.status < 300, `cron: ${JSON.stringify(c.body)}`);
+  return c.body;
+};
+
+test("deleted group row: players keep their booking, nobody refunded or messaged, owner texted once; again only if it comes back after being fixed", async () => {
+  reset({ weekly: [{ group: "Other Group", date: D, start: "6:00 PM", end: "7:00 PM", location: LOC, trainer: JOE }, { group: "HS Boys", date: day(27), start: "4:00 PM", end: "5:00 PM", location: LOC, trainer: JOE }] });
+  assert.equal((await bookGroup("Other Group", "6:00 PM", "7:00 PM")).status, 200);
+  assert.equal((await bookGroup("Other Group", "6:00 PM", "7:00 PM")).status, 200);
+  confirmAll();
+  const kept = sheet.weekly.find((w) => w.group === "Other Group");
+  sheet.weekly = sheet.weekly.filter((w) => w !== kept); // owner deletes the row (by accident)
+  calls.sms.length = 0; calls.emails.length = 0; const r0 = refunds().length;
+  const out = await runCron();
+  assert.equal(out.sheetMismatches, 2);
+  assert.deepEqual(live("weekly").map((r) => r.status), ["confirmed", "confirmed"], "still booked");
+  assert.equal(refunds().length, r0, "no refund");
+  assert.equal(clientTexts().length, 0, "no client text");
+  assert.equal(calls.emails.length, 0, "no email to anyone");
+  assert.equal(adminTexts().filter((t) => /SHEET AND BOOKINGS DON'T MATCH/.test(t)).length, 1, "one text to the owner");
+  assert.match(adminTexts().find((t) => /DON'T MATCH/.test(t)), /Other Group[\s\S]*Nothing was cancelled, refunded or sent to anyone/);
+  await runCron(); await runCron();
+  assert.equal(adminTexts().filter((t) => /DON'T MATCH/.test(t)).length, 1, "not repeated on every sheet edit");
+  sheet.weekly.push(kept); // owner puts the row back
+  await runCron();
+  assert.equal(T("sheet_mismatch_alerts").length, 0, "fixed → cleared");
+  sheet.weekly = sheet.weekly.filter((w) => w !== kept);
+  await runCron();
+  assert.equal(adminTexts().filter((t) => /DON'T MATCH/.test(t)).length, 2, "happens again later → texted again");
+});
+
+test("deleted private row: the private keeps its booking, nobody refunded or messaged, owner texted", async () => {
+  reset();
+  assert.equal((await bookPrivate("3:00 PM", "4:00 PM")).status, 200);
+  confirmAll();
+  sheet.private = sheet.private.filter((p) => p.start !== "3:00 PM");
+  calls.sms.length = 0; calls.emails.length = 0; const r0 = refunds().length;
+  await runCron();
+  assert.equal(live("private")[0].status, "confirmed");
+  assert.equal(live("private")[0].booked_trainer, JOE, "not handed to anyone");
+  assert.equal(refunds().length, r0); assert.equal(clientTexts().length, 0); assert.equal(calls.emails.length, 0);
+  assert.equal(adminTexts().filter((t) => /DON'T MATCH/.test(t) && /Private/.test(t)).length, 1);
+});
+
+test("…and the owner fixes it from the admin: cancel with refund works on a booking whose row is gone", async () => {
+  reset();
+  assert.equal((await bookGroup("Other Group", "6:00 PM", "7:00 PM")).status, 200);
+  confirmAll();
+  sheet.weekly = sheet.weekly.filter((w) => w.group !== "Other Group");
+  await runCron();
+  const g = live("weekly")[0];
+  const r0 = refunds().length;
+  const c = await call(adminCancel.POST, req("/api/admin/cancel", "POST", { id: g.id, feeChoice: "waive" }, { authorization: `Bearer ${ADMIN_TOKEN}` }));
+  assert.ok(c.status < 300, JSON.stringify(c.body));
+  assert.equal(g.status, "cancelled");
+  assert.equal(refunds().length, r0 + 1, "refunded through Stripe, by the owner's choice");
+  await runCron();
+  assert.equal(T("sheet_mismatch_alerts").length, 0, "nothing left mismatched");
+});
+
+test("…or moves them to another session from the admin", async () => {
+  reset();
+  assert.equal((await bookGroup("Other Group", "6:00 PM", "7:00 PM")).status, 200);
+  confirmAll();
+  sheet.weekly = sheet.weekly.filter((w) => w.group !== "Other Group");
+  sheet.weekly.push({ group: "Other Group", date: day(27), start: "6:00 PM", end: "7:00 PM", location: LOC, trainer: JOE });
+  await runCron();
+  const g = live("weekly")[0];
+  assert.equal(g.status, "confirmed");
+  const m = await call(adminResched.POST, req("/api/admin/reschedule", "POST", { id: g.id, bookedDate: day(27), bookedStartTime: "6:00 PM", bookedEndTime: "7:00 PM", bookedLocation: LOC, bookedGroup: "Other Group", bookedTrainer: JOE, sessionLabelPrefix: "Other Group" }, { authorization: `Bearer ${ADMIN_TOKEN}` }));
+  assert.ok(m.status < 300, JSON.stringify(m.body));
+  assert.equal(g.booked_date, day(27));
+  await runCron();
+  assert.equal(T("sheet_mismatch_alerts").length, 0);
+});
+
+test("unclear sheet edit (booked row gone and another group that day): nothing cancelled or moved, the review text is sent once, not on every edit", async () => {
+  reset();
+  assert.equal((await bookGroup("Other Group", "6:00 PM", "7:00 PM")).status, 200);
+  confirmAll();
+  sheet.weekly = sheet.weekly.filter((w) => w.group !== "Other Group"); // HS Boys (unbooked) is still on that day
+  calls.sms.length = 0; const r0 = refunds().length;
+  await runCron(); await runCron(); await runCron();
+  assert.equal(live("weekly")[0].status, "confirmed");
+  assert.equal(live("weekly")[0].booked_start_time, "6:00 PM", "not moved");
+  assert.equal(refunds().length, r0); assert.equal(clientTexts().length, 0);
+  assert.equal(adminTexts().filter((t) => /NEEDS MANUAL REVIEW/.test(t)).length, 1, "once");
+});
+
+test("a whole week deleted by mistake: one text, short enough to be delivered, everyone still booked", async () => {
+  const days = [20, 21, 22, 23, 24, 25, 26].map((n) => day(n));
+  reset({ weekly: days.map((d) => ({ group: "Other Group", date: d, start: "6:00 PM", end: "7:00 PM", location: LOC, trainer: JOE })), priv: [] });
+  for (const d of days) for (let k = 0; k < 3; k++) {
+    const r = await call(register.POST, req("/api/register", "POST", { ...person(), type: "weekly", sessionDetails: "x", totalParticipants: 1, weeklySessions: [{ group: "Other Group", date: d, startTime: "6:00 PM", endTime: "7:00 PM", location: LOC, maxSpots: 8, price: 50, trainer: JOE }] }));
+    assert.equal(r.status, 200);
+  }
+  confirmAll();
+  sheet.weekly = [{ group: "HS Boys", date: day(40), start: "4:00 PM", end: "5:00 PM", location: LOC, trainer: JOE }]; // the rest of the sheet
+  calls.sms.length = 0;
+  await runCron();
+  assert.equal(live("weekly").length, 21);
+  const t = adminTexts().filter((x) => /DON'T MATCH/.test(x));
+  assert.equal(t.length, 1);
+  assert.ok(t[0].length < 1600, `text is ${t[0].length} characters`);
+  assert.match(t[0], /These 21 bookings'[\s\S]*and 9 more/);
 });

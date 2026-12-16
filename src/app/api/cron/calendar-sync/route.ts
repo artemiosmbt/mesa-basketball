@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createClient } from "@supabase/supabase-js";
+import { fetchAllRows } from "@/lib/fetch-all";
 import { groupsStillOffered } from "@/lib/paired-times-server";
 import { verifyCronSecret } from "@/lib/auth";
 import { getWeeklySchedule, getCamps } from "@/lib/sheets";
@@ -116,7 +118,18 @@ export async function GET(req: NextRequest) {
   // Delete any future calendar events that are no longer in the schedule
   let deleted = 0;
   try {
-    const result = await deleteStaleGroupSessionEvents(expectedTags);
+    // Never remove the event of a session that still has bookings, even if
+    // its row is gone from the sheet (the owner gets a text and fixes it).
+    const sb = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!);
+    const { data: booked, error: bookedErr } = await fetchAllRows(() => sb
+      .from("registrations")
+      .select("booked_date, booked_start_time")
+      .in("type", ["weekly", "camp"])
+      .eq("status", "confirmed")
+      .not("booked_date", "is", null));
+    if (bookedErr) throw new Error(`couldn't read bookings, so no event is removed this run: ${bookedErr.message}`);
+    const bookedDateTimes = new Set((booked || []).map((r) => `${r.booked_date}|${r.booked_start_time}`));
+    const result = await deleteStaleGroupSessionEvents(expectedTags, bookedDateTimes);
     deleted = result.deleted;
   } catch (err) {
     console.error("Failed to clean up stale calendar events:", err);
