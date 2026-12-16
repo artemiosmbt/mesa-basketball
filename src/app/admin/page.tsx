@@ -1382,11 +1382,12 @@ interface CardCtx {
   weeklyCapacity: Map<string, number>;
   campCapacity: Map<string, number>;
   feeEvents: Map<string, FeeEvent[]>;
-  // Owner only (null for trainers): every paired time in the sheet, for the "Paired" tag.
+  // The owner's (every pair) or a trainer's (their own) paired times, for the
+  // "Paired" tag; null for the elevated account.
   pairedTimes: PairedTime[] | null;
 }
 
-// "Paired" tag on the outside of a card (owner only): this session is on a
+// "Paired" tag on the outside of a card (owner and trainers): this session is on a
 // paired time — a group and a private at the same date, time, trainer and place.
 function PairedTag({ r, ctx }: { r: Registration; ctx: CardCtx }) {
   if (!ctx.pairedTimes || !isOnPairedTime(ctx.pairedTimes, { type: r.type, date: r.booked_date, startTime: r.booked_start_time, endTime: r.booked_end_time, trainer: r.booked_trainer })) return null;
@@ -1929,13 +1930,15 @@ export default function AdminPage() {
   }, [token, authCtx, tab, stpaulsVersion]);
   const stpaulsPending = authCtx?.role === "admin" ? myStPauls.filter((p) => !p.assignedTrainer).length : 0;
 
-  // Paired times — owner only. Loaded with the dashboard (for the "Paired"
-  // tag on cards) and again whenever the tab is opened or refreshed.
+  // Paired times — the owner (every pair) and trainers (their own pairs, the
+  // server filters them); not the elevated account. Loaded with the dashboard
+  // (for the "Paired" tag on cards) and again whenever the tab is opened or refreshed.
+  const seesPaired = authCtx?.role === "admin" || authCtx?.role === "trainer";
   const [pairedData, setPairedData] = useState<PairedData | null>(null);
   const [pairedError, setPairedError] = useState("");
   const [pairedVersion, setPairedVersion] = useState(0);
   useEffect(() => {
-    if (!token || authCtx?.role !== "admin") return;
+    if (!token || !seesPaired) return;
     setPairedError("");
     fetch("/api/admin/data?view=paired", { headers: { Authorization: `Bearer ${token}` } })
       .then(async (r) => { const d = await r.json(); if (!r.ok) throw new Error(d.error || "Couldn't load paired times."); setPairedData(d); })
@@ -2659,7 +2662,7 @@ export default function AdminPage() {
     addPlayerOpenId, addPlayerName, setAddPlayerName, submitAddPlayer, addPlayerSaving, setAddPlayerOpenId, addPlayerError, setAddPlayerError,
     setCancelNoRefund, setCancelRefundTo, setCancelAmountOverride, setCancelPrompt, cancelling, openReschedule, noShowConfirm, setNoShowConfirm, noShowing, markNoShow, deleteRegistration, deleting,
     weeklyCapacity, campCapacity, feeEvents,
-    pairedTimes: authCtx?.role === "admin" ? (pairedData?.pairs ?? null) : null,
+    pairedTimes: seesPaired ? (pairedData?.pairs ?? null) : null,
   };
 
   if (loading) {
@@ -2784,7 +2787,7 @@ export default function AdminPage() {
 
         {/* Tabs */}
         <div className="flex flex-wrap gap-2 mb-6">
-          {(authCtx?.role === "admin" ? (["upcoming", "schedule", "past", "calendar", "clients", "groups", "stpauls", "paired"] as const) : (["upcoming", "schedule", "past", "calendar", "stpauls"] as const)).map((t) => (
+          {(authCtx?.role === "admin" ? (["upcoming", "schedule", "past", "calendar", "clients", "groups", "stpauls", "paired"] as const) : (authCtx?.role === "trainer" ? (["upcoming", "schedule", "past", "calendar", "stpauls", "paired"] as const) : (["upcoming", "schedule", "past", "calendar", "stpauls"] as const))).map((t) => (
             <button
               key={t}
               onClick={() => { setTab(t); setSelectedClient(null); }}
@@ -2840,8 +2843,8 @@ export default function AdminPage() {
         )}
 
         {/* St. Paul's team practices — own table, never mixed into the tabs above */}
-        {tab === "paired" && authCtx?.role === "admin" && (
-          <PairedTimesTab data={pairedData} error={pairedError} onRefresh={() => setPairedVersion((v) => v + 1)} />
+        {tab === "paired" && (authCtx?.role === "admin" || authCtx?.role === "trainer") && (
+          <PairedTimesTab data={pairedData} error={pairedError} onRefresh={() => setPairedVersion((v) => v + 1)} showTrainerFilter={authCtx?.role === "admin"} />
         )}
 
         {tab === "stpauls" && token && (

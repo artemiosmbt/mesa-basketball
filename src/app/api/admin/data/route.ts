@@ -221,14 +221,19 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ clients });
   }
 
-  // Paired times — owner only (trainers never see that a time is paired).
+  // Paired times — the owner sees every pair; a trainer (role "trainer")
+  // sees only their own; the elevated account doesn't get the tab at all.
   // Every pair in the sheet (past ones too, for the "Paired" tag on past
-  // cards) and, for upcoming ones, who holds each side.
+  // cards) with who holds each side.
   if (view === "paired") {
-    if (ctx.role !== "admin") {
+    if (ctx.role !== "admin" && ctx.role !== "trainer") {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
-    const pairs = await loadPairedTimes();
+    if (ctx.role === "trainer" && !ctx.trainerName) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const allPairs = await loadPairedTimes();
+    const pairs = ctx.role === "trainer" ? allPairs.filter((p) => trainerNamesMatch(p.trainer, ctx.trainerName)) : allPairs;
     const [states, pastStates] = await Promise.all([
       getPairStates(pairs.filter(isUpcomingPair)),
       getPairStates(pairs.filter((p) => !isUpcomingPair(p)), { past: true }),

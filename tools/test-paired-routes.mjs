@@ -147,9 +147,10 @@ function query(name) {
   return q;
 }
 const ADMIN_TOKEN = "admin-token";
+const TOKENS = { [ADMIN_TOKEN]: "artemios@mesabasketballtraining.com", "joe-token": "giftedtraining24@gmail.com", "zain-token": "786develops@gmail.com", "elevated-token": "ckaterinakis@hchc.edu" };
 const fakeClient = {
   from: query,
-  auth: { getUser: async (tok) => ({ data: { user: tok === ADMIN_TOKEN ? { id: "u-admin", email: "artemios@mesabasketballtraining.com" } : null }, error: tok === ADMIN_TOKEN ? null : { message: "bad token" } }) },
+  auth: { getUser: async (tok) => ({ data: { user: TOKENS[tok] ? { id: `u-${tok}`, email: TOKENS[tok] } : null }, error: TOKENS[tok] ? null : { message: "bad token" } }) },
   rpc: async (fn) => { throw new Error(`fake db: rpc ${fn}`); },
 };
 mock.module("@supabase/supabase-js", { exports: { createClient: () => fakeClient } });
@@ -200,6 +201,7 @@ const register = await import("../src/app/api/register/route.ts");
 const booking = await import("../src/app/api/booking/[token]/route.ts");
 const adminResched = await import("../src/app/api/admin/reschedule/route.ts");
 const schedule = await import("../src/app/api/schedule/route.ts");
+const adminData = await import("../src/app/api/admin/data/route.ts");
 
 // ============ helpers ============================================================
 const day = (n) => new Date(Date.now() + n * 864e5).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "America/New_York" });
@@ -410,4 +412,23 @@ test("unpaired times behave exactly as before (no claims, no extra checks)", asy
   assert.equal((await bookGroup()).status, 200);
   assert.equal((await bookPrivate("1:00 PM", "2:00 PM")).status, 200);
   assert.equal(T("paired_time_claims").length, 0);
+});
+
+test("Paired Times tab: owner sees every trainer's pairs, a trainer only their own, the elevated account none", async () => {
+  reset({
+    weekly: [{ group: "HS Boys", date: D, start: "4:00 PM", end: "5:00 PM", location: LOC, trainer: JOE }, { group: "MS Girls", date: D, start: "4:00 PM", end: "5:00 PM", location: "Cherry Valley", trainer: "Zain Amjad" }],
+    priv: [{ date: D, start: "4:00 PM", end: "5:00 PM", location: LOC, trainer: JOE }, { date: D, start: "4:00 PM", end: "5:00 PM", location: "Cherry Valley", trainer: "Zain Amjad" }],
+  });
+  const view = (tok) => call(adminData.GET, req("/api/admin/data?view=paired", "GET", undefined, { authorization: `Bearer ${tok}` }));
+  const owner = await view(ADMIN_TOKEN);
+  assert.equal(owner.status, 200);
+  assert.deepEqual(owner.body.pairs.map((p) => p.trainer).sort(), ["Joseph Owens", "Zain Amjad"]);
+  const joe = await view("joe-token");
+  assert.equal(joe.status, 200);
+  assert.deepEqual(joe.body.pairs.map((p) => p.trainer), ["Joseph Owens"]);
+  assert.deepEqual(joe.body.upcoming.map((u) => u.pair.trainer), ["Joseph Owens"]);
+  const zain = await view("zain-token");
+  assert.deepEqual(zain.body.upcoming.map((u) => u.pair.trainer), ["Zain Amjad"]);
+  assert.equal((await view("elevated-token")).status, 403);
+  assert.equal((await view("nobody")).status, 401);
 });

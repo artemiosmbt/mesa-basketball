@@ -1,13 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { formatTrainerForDisplay } from "@/lib/trainers";
+import { formatTrainerForDisplay, normalizeTrainerNameForComparison, sortTrainerNames } from "@/lib/trainers";
 import type { PairedTime } from "@/lib/paired-times";
 
-// Owner-only tab: every upcoming paired time (a group and a private at the
-// same date, time, trainer and location in the Google Sheet) and which side
-// holds it. Clients and trainers never see this; the site just shows the side
-// that's still open (see src/lib/paired-times.ts).
+// Paired times tab: every paired time (a group and a private at the same date,
+// time, trainer and location in the Google Sheet) and which side holds it.
+// The owner sees all of them (with a trainer filter); a trainer sees only
+// their own (the server filters them). Clients never see this; the site just
+// shows the side that's still open (see src/lib/paired-times.ts).
 
 export interface PairedPerson { kids: string; parent: string; players: number }
 export interface PairedUpcoming {
@@ -28,25 +29,48 @@ function sortKey(p: PairedTime) {
   return d + mins * 60000;
 }
 
-export default function PairedTimesTab({ data, error, onRefresh }: { data: PairedData | null; error: string; onRefresh: () => void }) {
+export default function PairedTimesTab({ data, error, onRefresh, showTrainerFilter = false }: { data: PairedData | null; error: string; onRefresh: () => void; showTrainerFilter?: boolean }) {
   if (error) return <p className="text-sm text-red-400">{error}</p>;
   if (!data) return <p className="text-sm text-brown-400">Loading paired times…</p>;
-  return <PairedList data={data} onRefresh={onRefresh} />;
+  return <PairedList data={data} onRefresh={onRefresh} showTrainerFilter={showTrainerFilter} />;
 }
 
-function PairedList({ data, onRefresh }: { data: PairedData; onRefresh: () => void }) {
+function PairedList({ data, onRefresh, showTrainerFilter }: { data: PairedData; onRefresh: () => void; showTrainerFilter: boolean }) {
   const [view, setView] = useState<"upcoming" | "past">("upcoming");
+  const [trainer, setTrainer] = useState("all");
   const isPast = view === "past";
+  // Trainers who have any paired time, shown by their sheet spelling (first seen).
+  const trainers = (() => {
+    const seen = new Map<string, string>();
+    for (const u of [...data.upcoming, ...(data.past || [])]) {
+      const k = normalizeTrainerNameForComparison(u.pair.trainer);
+      if (!seen.has(k)) seen.set(k, u.pair.trainer);
+    }
+    return sortTrainerNames([...seen.values()]);
+  })();
+  const byTrainer = (u: PairedUpcoming) => trainer === "all" || normalizeTrainerNameForComparison(u.pair.trainer) === normalizeTrainerNameForComparison(trainer);
+  const upcoming = data.upcoming.filter(byTrainer), past = (data.past || []).filter(byTrainer);
   // Upcoming soonest first; past most recent first.
-  const list = [...(isPast ? data.past || [] : data.upcoming)].sort((a, b) => (isPast ? sortKey(b.pair) - sortKey(a.pair) : sortKey(a.pair) - sortKey(b.pair)));
+  const list = [...(isPast ? past : upcoming)].sort((a, b) => (isPast ? sortKey(b.pair) - sortKey(a.pair) : sortKey(a.pair) - sortKey(b.pair)));
   return (
     <div className="space-y-3">
-      <div className="flex gap-1">
-        {(["upcoming", "past"] as const).map((v) => (
-          <button key={v} onClick={() => setView(v)} className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${view === v ? "bg-mesa-accent text-white" : "border border-brown-700 text-brown-400 hover:text-white"}`}>
-            {v === "upcoming" ? `Upcoming (${data.upcoming.length})` : `Past (${(data.past || []).length})`}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex gap-1">
+          {(["upcoming", "past"] as const).map((v) => (
+            <button key={v} onClick={() => setView(v)} className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${view === v ? "bg-mesa-accent text-white" : "border border-brown-700 text-brown-400 hover:text-white"}`}>
+              {v === "upcoming" ? `Upcoming (${upcoming.length})` : `Past (${past.length})`}
+            </button>
+          ))}
+        </div>
+        {showTrainerFilter && trainers.length > 0 && (
+          <label className="flex items-center gap-2">
+            <span className="text-xs uppercase tracking-wider text-brown-500">Trainer</span>
+            <select value={trainer} onChange={(e) => setTrainer(e.target.value)} className="rounded-lg border border-brown-700 bg-brown-800/60 px-3 py-1.5 text-sm text-white focus:border-mesa-accent focus:outline-none">
+              <option value="all">All Trainers</option>
+              {trainers.map((t) => <option key={t} value={t}>{formatTrainerForDisplay(t)}</option>)}
+            </select>
+          </label>
+        )}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-brown-400 max-w-xl">
@@ -94,7 +118,9 @@ function PairedList({ data, onRefresh }: { data: PairedData; onRefresh: () => vo
               </div>
             </div>
             {u.status === "clash" && !isPast && (
-              <p className="mt-2 text-xs text-red-300">Both sides are booked (most likely from a sheet edit). Nothing was cancelled; move or cancel one side if needed.</p>
+              <p className="mt-2 text-xs text-red-300">{showTrainerFilter
+                ? "Both sides are booked (most likely from a sheet edit). Nothing was cancelled; move or cancel one side if needed."
+                : "Both sides are booked. Nothing was cancelled, and Artemios has been notified."}</p>
             )}
           </div>
         );
