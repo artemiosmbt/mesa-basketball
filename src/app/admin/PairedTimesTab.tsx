@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { formatTrainerForDisplay } from "@/lib/trainers";
 import type { PairedTime } from "@/lib/paired-times";
 
@@ -15,7 +16,7 @@ export interface PairedUpcoming {
   group: PairedPerson[];
   private: PairedPerson[];
 }
-export interface PairedData { pairs: PairedTime[]; upcoming: PairedUpcoming[] }
+export interface PairedData { pairs: PairedTime[]; upcoming: PairedUpcoming[]; past?: PairedUpcoming[] }
 
 const names = (people: PairedPerson[]) => people.map((p) => p.kids || p.parent || "—").join(", ");
 const players = (people: PairedPerson[]) => people.reduce((n, p) => n + (p.players || 1), 0);
@@ -30,9 +31,23 @@ function sortKey(p: PairedTime) {
 export default function PairedTimesTab({ data, error, onRefresh }: { data: PairedData | null; error: string; onRefresh: () => void }) {
   if (error) return <p className="text-sm text-red-400">{error}</p>;
   if (!data) return <p className="text-sm text-brown-400">Loading paired times…</p>;
-  const list = [...data.upcoming].sort((a, b) => sortKey(a.pair) - sortKey(b.pair));
+  return <PairedList data={data} onRefresh={onRefresh} />;
+}
+
+function PairedList({ data, onRefresh }: { data: PairedData; onRefresh: () => void }) {
+  const [view, setView] = useState<"upcoming" | "past">("upcoming");
+  const isPast = view === "past";
+  // Upcoming soonest first; past most recent first.
+  const list = [...(isPast ? data.past || [] : data.upcoming)].sort((a, b) => (isPast ? sortKey(b.pair) - sortKey(a.pair) : sortKey(a.pair) - sortKey(b.pair)));
   return (
     <div className="space-y-3">
+      <div className="flex gap-1">
+        {(["upcoming", "past"] as const).map((v) => (
+          <button key={v} onClick={() => setView(v)} className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${view === v ? "bg-mesa-accent text-white" : "border border-brown-700 text-brown-400 hover:text-white"}`}>
+            {v === "upcoming" ? `Upcoming (${data.upcoming.length})` : `Past (${(data.past || []).length})`}
+          </button>
+        ))}
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-brown-400 max-w-xl">
           A group and a private on the same date, time, trainer and location in the Google Sheet. Whichever is booked first
@@ -42,12 +57,17 @@ export default function PairedTimesTab({ data, error, onRefresh }: { data: Paire
       </div>
       {list.length === 0 && (
         <p className="rounded-xl border border-brown-700 bg-brown-900/40 px-4 py-6 text-center text-sm text-brown-400">
-          No upcoming paired times. Add a private slot in the sheet with the same date, start and end time, location and trainer as a group.
+          {isPast ? "No past paired times." : "No upcoming paired times. Add a private slot in the sheet with the same date, start and end time, location and trainer as a group."}
         </p>
       )}
       {list.map((u) => {
         const p = u.pair;
-        const chip = u.status === "open"
+        const chip = isPast
+          ? (u.status === "open" ? { cls: "bg-brown-800 text-brown-300", label: "Neither booked" }
+            : u.status === "private" ? { cls: "bg-mesa-accent/30 text-mesa-accent", label: "Private took it" }
+            : u.status === "group" ? { cls: "bg-blue-900/60 text-blue-300", label: `Group took it (${players(u.group)})` }
+            : { cls: "bg-red-900/60 text-red-300", label: "Both booked" })
+          : u.status === "open"
           ? { cls: "bg-green-900/50 text-green-300", label: "Both open" }
           : u.status === "private"
             ? { cls: "bg-mesa-accent/30 text-mesa-accent", label: "Private booked · group hidden" }
@@ -70,10 +90,10 @@ export default function PairedTimesTab({ data, error, onRefresh }: { data: Paire
               </div>
               <div className={u.status === "group" ? "text-brown-500 line-through" : "text-brown-200"}>
                 <span className="uppercase tracking-wider text-brown-500 mr-1">Private</span>
-                {u.private.length > 0 ? names(u.private) : "open"}
+                {u.private.length > 0 ? names(u.private) : isPast ? "not booked" : "open"}
               </div>
             </div>
-            {u.status === "clash" && (
+            {u.status === "clash" && !isPast && (
               <p className="mt-2 text-xs text-red-300">Both sides are booked (most likely from a sheet edit). Nothing was cancelled; move or cancel one side if needed.</p>
             )}
           </div>

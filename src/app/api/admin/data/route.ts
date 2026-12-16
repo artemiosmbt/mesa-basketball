@@ -229,18 +229,13 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
     const pairs = await loadPairedTimes();
-    const upcoming = pairs.filter(isUpcomingPair);
-    const states = await getPairStates(upcoming);
+    const [states, pastStates] = await Promise.all([
+      getPairStates(pairs.filter(isUpcomingPair)),
+      getPairStates(pairs.filter((p) => !isUpcomingPair(p)), { past: true }),
+    ]);
     const person = (r: { kids?: string | null; parentName?: string | null; players?: number | null }) => ({ kids: r.kids || "", parent: r.parentName || "", players: r.players || 1 });
-    return NextResponse.json({
-      pairs,
-      upcoming: states.map((st) => ({
-        pair: st.pair,
-        status: st.status,
-        group: st.groupRows.map(person),
-        private: st.privateRows.map(person),
-      })),
-    });
+    const out = (st: (typeof states)[number]) => ({ pair: st.pair, status: st.status, group: st.groupRows.map(person), private: st.privateRows.map(person) });
+    return NextResponse.json({ pairs, upcoming: states.map(out), past: pastStates.map(out) });
   }
 
   // Groups tab — admin-only management view over every saved athlete's

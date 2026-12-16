@@ -47,17 +47,23 @@ export async function loadPairedTimes(sheets?: { weekly?: WeeklySession[]; priva
   return findPairedTimes(weekly, privateSlots);
 }
 
-/** Active bookings (confirmed, or held while someone is paying) on the given sheet dates. */
-async function activeRowsOn(dates: string[]): Promise<PairRow[]> {
+/**
+ * Active bookings (confirmed, or held while someone is paying) on the given
+ * sheet dates. For past dates ("past"): the sessions that took place —
+ * confirmed or no-show (a no-show still took the time).
+ */
+async function activeRowsOn(dates: string[], past = false): Promise<PairRow[]> {
   const unique = [...new Set(dates)];
   if (!unique.length) return [];
   const sb = db();
-  const { data, error } = await fetchAllRows(() => sb
-    .from("registrations")
-    .select("id, type, booked_date, booked_start_time, booked_end_time, booked_trainer, parent_name, kids, total_participants")
-    .in("type", ["weekly", "private", "group-private"])
-    .in("booked_date", unique)
-    .or(pendingPaymentGraceFilter()));
+  const { data, error } = await fetchAllRows(() => {
+    const q = sb
+      .from("registrations")
+      .select("id, type, booked_date, booked_start_time, booked_end_time, booked_trainer, parent_name, kids, total_participants")
+      .in("type", ["weekly", "private", "group-private"])
+      .in("booked_date", unique);
+    return past ? q.in("status", ["confirmed", "no_show"]) : q.or(pendingPaymentGraceFilter());
+  });
   // Fail closed: the guard and the schedule filter would otherwise treat an
   // unreadable database as "nobody booked", which opens both sides.
   if (error) throw new Error(`Paired times: couldn't read bookings (${error.message})`);
@@ -74,9 +80,9 @@ async function activeRowsOn(dates: string[]): Promise<PairRow[]> {
   }));
 }
 
-export async function getPairStates(pairs: PairedTime[]): Promise<PairState[]> {
+export async function getPairStates(pairs: PairedTime[], opts: { past?: boolean } = {}): Promise<PairState[]> {
   if (!pairs.length) return [];
-  return pairStates(pairs, await activeRowsOn(pairs.map((p) => p.date)));
+  return pairStates(pairs, await activeRowsOn(pairs.map((p) => p.date), !!opts.past));
 }
 
 async function sideIsBooked(pair: PairedTime, side: PairSide, excludeId?: string): Promise<boolean> {

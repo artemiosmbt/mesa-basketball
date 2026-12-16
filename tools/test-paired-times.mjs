@@ -329,3 +329,18 @@ test("admin cards: Paired tag", () => {
   assert.equal(card("weekly", "6:00 PM", "7:00 PM"), false);
   assert.equal(card("camp", "4:00 PM", "5:00 PM"), false);
 });
+
+test("admin Past: counts sessions that happened (confirmed or no-show), not cancelled ones", async () => {
+  const PD = "January 8, 2020";
+  reset([group("HS Boys", "4:00 PM", "5:00 PM", { date: PD })], [slot("4:00 PM", "5:00 PM", { date: PD })]);
+  const pairs = P.findPairedTimes(sheet.weekly, sheet.privateSlots);
+  assert.equal(S.isUpcomingPair(pairs[0]), false);
+  const add = (type, status) => db.registrations.push({ id: `p${db.registrations.length}`, type, status, booked_date: PD, booked_start_time: "4:00 PM", booked_end_time: "5:00 PM", booked_trainer: "Joseph Owens", total_participants: 1 });
+  assert.equal((await S.getPairStates(pairs, { past: true }))[0].status, "open");
+  add("private", "cancelled");
+  assert.equal((await S.getPairStates(pairs, { past: true }))[0].status, "open", "cancelled private didn't take it");
+  add("weekly", "no_show");
+  assert.equal((await S.getPairStates(pairs, { past: true }))[0].status, "group", "a no-show still took the time");
+  add("private", "pending_payment");
+  assert.equal((await S.getPairStates(pairs, { past: true }))[0].status, "group", "an unpaid checkout never happened");
+});
