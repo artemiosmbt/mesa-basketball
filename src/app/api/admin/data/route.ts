@@ -253,7 +253,7 @@ export async function GET(req: NextRequest) {
     if (ctx.role !== "admin") {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
-    const { data: profiles } = await supabase.from("profiles").select("id, email, phone, parent_name, kids, video_consent");
+    const { data: profiles } = await fetchAllRows(() => supabase.from("profiles").select("id, email, phone, parent_name, kids, video_consent"));
 
     // Same backfill as supabase-migration-athlete-ids-and-groups.sql, done
     // lazily here instead of as a one-time migration: the admin/page.tsx

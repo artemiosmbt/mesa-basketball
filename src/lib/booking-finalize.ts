@@ -2475,7 +2475,17 @@ export async function finalizePaidCheckoutSession(session: Stripe.Checkout.Sessi
   // left to update and this returns an empty array, so the notification/
   // calendar side effects below never run twice.
   const confirmedRows = await finalizePaidBookingBatch(bookingBatchId, paymentIntentId, customerId);
-  if (confirmedRows.length === 0) return;
+  if (confirmedRows.length === 0) {
+    // Normally a repeat delivery of this event (already confirmed). But money
+    // received for a batch that was ended as abandoned should be impossible
+    // (a checkout is only ended once Stripe confirms it expired); if it ever
+    // happens, the owner must know: the client paid and has no booking.
+    const rows = await getRegistrationsByBatchId(bookingBatchId).catch(() => []);
+    if (rows.some((r) => r.status === "payment_abandoned") && !rows.some((r) => r.stripe_payment_intent_id === paymentIntentId)) {
+      await sendAdminSMS(`⚠️ PAID BUT NOT BOOKED: a Stripe payment (${paymentIntentId}) arrived for a checkout that had already ended (${rows[0].parent_name}, ${rows[0].session_details}). The client was charged; refund in Stripe or re-book them in the admin.`).catch(() => {});
+    }
+    return;
+  }
 
   // A reschedule that needed a Stripe topup (or, after a late reschedule's
   // 50% fee, a fresh full charge) — the OLD booking is still fully

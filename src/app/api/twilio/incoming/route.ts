@@ -44,10 +44,11 @@ export async function POST(req: NextRequest) {
     process.env.SUPABASE_SERVICE_ROLE_KEY!
   );
 
-  const { data: profiles } = await supabase
+  // Paged: a STOP must reach every matching profile, however many there are.
+  const { data: profiles } = await fetchAllRows(() => supabase
     .from("profiles")
     .select("id, phone")
-    .not("phone", "is", null);
+    .not("phone", "is", null));
 
   if (profiles) {
     const matches = profiles.filter(

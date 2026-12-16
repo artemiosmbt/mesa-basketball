@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { findReferrerInfoByCode, isNewClient } from "@/lib/supabase";
+import { findReferrerInfoByCode, isNewClient, isRateLimited } from "@/lib/supabase";
 
 // Public, read-only lookup so the booking form can validate a referral code before
 // letting the client submit — mirrors the exact eligibility rule /api/register uses
@@ -10,6 +10,13 @@ export async function GET(req: NextRequest) {
   const phone = req.nextUrl.searchParams.get("phone")?.trim();
 
   if (!code) return NextResponse.json({ valid: false, reason: "not_found" });
+
+  // Throttled: each answer reveals a referrer's name (and whether an email +
+  // phone has booked before), so it mustn't be scriptable across many codes.
+  const ip = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() || "unknown";
+  if (await isRateLimited(`referral-check:ip:${ip}`, 30, 10 * 60 * 1000).catch(() => false)) {
+    return NextResponse.json({ valid: false, reason: "rate_limited" }, { status: 429 });
+  }
 
   const info = await findReferrerInfoByCode(code).catch(() => null);
   if (!info) {

@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { fetchAllRows } from "@/lib/fetch-all";
 import { groupsStillOffered } from "@/lib/paired-times-server";
 import { getWeeklySchedule, parseTimeToMins, type WeeklySession } from "@/lib/sheets";
 import { normalizeDate } from "@/lib/calendar";
@@ -167,10 +168,10 @@ export async function runReminderEmailWindow(window: ReminderWindow, options?: {
       );
     }
 
-    const { data: profiles, error: profilesError } = await supabase
+    const { data: profiles, error: profilesError } = await fetchAllRows(() => supabase
       .from("profiles")
       .select("email, parent_name, kids")
-      .eq("reminder_emails", true);
+      .eq("reminder_emails", true));
     if (profilesError) throw new Error(profilesError.message);
 
     for (const p of profiles || []) {

@@ -195,9 +195,9 @@ export async function computeGroupBlast(targetDate: string): Promise<BlastPrevie
     phoneByEmail.set(key, { phone: r.phone || "", consent: r.sms_consent === true });
   }
 
-  const { data: profiles, error: profilesError } = await supabase
+  const { data: profiles, error: profilesError } = await fetchAllRows(() => supabase
     .from("profiles")
-    .select("email, parent_name, kids");
+    .select("email, parent_name, kids"));
   if (profilesError) throw new Error(profilesError.message);
 
   const sessionKey = (s: WeeklySession) => `${s.group}|${s.date}|${s.startTime}|${s.endTime}|${s.location}`;
