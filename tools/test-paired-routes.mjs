@@ -834,3 +834,56 @@ test("a whole week deleted by mistake: one text, short enough to be delivered, e
   assert.ok(t[0].length < 1600, `text is ${t[0].length} characters`);
   assert.match(t[0], /These 21 bookings'[\s\S]*and 9 more/);
 });
+
+// ---- owner's list (2026-12-17): only time, location and trainer changes act; anything else just texts ----
+async function bookedGroupOnSheet() {
+  reset({ weekly: [{ group: "Other Group", date: D, start: "6:00 PM", end: "7:00 PM", location: LOC, trainer: JOE }, { group: "HS Boys", date: day(40), start: "4:00 PM", end: "5:00 PM", location: LOC, trainer: JOE }], priv: [] });
+  assert.equal((await bookGroup("Other Group", "6:00 PM", "7:00 PM")).status, 200);
+  confirmAll();
+  calls.sms.length = 0; calls.emails.length = 0;
+  return { reg: live("weekly")[0], row: sheet.weekly[0] };
+}
+const untouched = (reg) => { assert.equal(reg.status, "confirmed"); assert.equal(reg.booked_date, D); assert.equal(reg.booked_start_time, "6:00 PM"); assert.equal(reg.booked_location, LOC); assert.equal(reg.booked_trainer, JOE); };
+
+test("date changed by mistake: booking untouched, nobody messaged, owner texted", async () => {
+  const { reg, row } = await bookedGroupOnSheet();
+  row.date = day(21);
+  await runCron();
+  untouched(reg);
+  assert.equal(clientTexts().length, 0); assert.equal(calls.emails.length, 0);
+  assert.equal(adminTexts().filter((t) => /DON'T MATCH|NEEDS MANUAL REVIEW/.test(t)).length, 1);
+});
+
+test("group name mistyped: booking untouched, nobody messaged, owner texted", async () => {
+  const { reg, row } = await bookedGroupOnSheet();
+  row.group = "Other Grou";
+  await runCron();
+  untouched(reg);
+  assert.equal(clientTexts().length, 0); assert.equal(calls.emails.length, 0);
+  assert.equal(adminTexts().filter((t) => /DON'T MATCH|NEEDS MANUAL REVIEW/.test(t)).length, 1);
+});
+
+test("time changed: players moved and told, owner told", async () => {
+  const { reg, row } = await bookedGroupOnSheet();
+  row.start = "6:30 PM"; row.end = "7:30 PM";
+  await runCron();
+  assert.equal(reg.status, "confirmed"); assert.equal(reg.booked_start_time, "6:30 PM");
+  assert.ok(calls.emails.length + clientTexts().length >= 1, "client told");
+  assert.ok(adminTexts().some((t) => /TIME CHANGE/.test(t)));
+});
+
+test("location changed: players moved and told", async () => {
+  const { reg, row } = await bookedGroupOnSheet();
+  row.location = "Cherry Valley";
+  await runCron();
+  assert.equal(reg.status, "confirmed"); assert.equal(reg.booked_location, "Cherry Valley");
+  assert.ok(calls.emails.length + clientTexts().length >= 1, "client told");
+});
+
+test("trainer changed: booking follows the new trainer, owner told", async () => {
+  const { reg, row } = await bookedGroupOnSheet();
+  row.trainer = "Zain Amjad";
+  await runCron();
+  assert.equal(reg.status, "confirmed"); assert.equal(reg.booked_trainer, "Zain Amjad");
+  assert.ok(adminTexts().some((t) => /TRAINER REASSIGNED/.test(t)));
+});
