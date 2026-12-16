@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { checkPairedTimeClashes } from "@/lib/paired-times-server";
 import { createClient } from "@supabase/supabase-js";
 import { verifyAdmin } from "@/lib/auth";
 import { getWeeklySchedule, getPrivateSlots } from "@/lib/sheets";
@@ -326,6 +327,10 @@ export async function POST(req: NextRequest) {
   if (privateTrainerSyncSummary.length > 0) {
     await sendAdminSMS(`TRAINER REASSIGNED (private):\n${privateTrainerSyncSummary.join("\n")}`).catch(() => {});
   }
+
+  // Paired times: after a sheet edit both sides of a pair may now be booked.
+  // Never changes a booking; texts the owner once per clash.
+  await checkPairedTimeClashes().catch((err) => console.error("Paired time clash check failed:", err));
 
   return NextResponse.json({
     success: true,

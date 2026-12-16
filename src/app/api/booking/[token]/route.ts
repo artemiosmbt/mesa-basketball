@@ -36,6 +36,7 @@ import {
   sendPlayerUpdateNotification,
 } from "@/lib/email";
 import { getCurrentSheetLocation, getWeeklySchedule, isPrivateWindowOfferedByTrainer } from "@/lib/sheets";
+import { guardPairedBooking } from "@/lib/paired-times-server";
 import { sendSMS, sendAdminSMS, formatDateWithDay, resolveLocationName } from "@/lib/sms";
 import { notifyTrainerOfCancellation, notifyTrainerOfReschedule, notifyTrainerOfNewBooking } from "@/lib/trainer-notify";
 import {
@@ -1003,6 +1004,20 @@ export async function PUT(
     ]);
     if (!slotOffered || slotConflicting) {
       return NextResponse.json({ error: "This session may have just been booked. Please refresh the page and try again." }, { status: 400 });
+    }
+  }
+
+  // Paired times: can't move onto a group whose paired private is booked, or
+  // onto a private whose paired group has players. Only when actually moving;
+  // the booking being moved never counts against itself.
+  const movingSlot = newType === "weekly" ? !weeklySlotUnchanged : !isSameSlotAsBefore;
+  if (movingSlot) {
+    const pairBlock = await guardPairedBooking(
+      [{ type: newType, date: bookedDate, startTime: bookedStartTime, endTime: bookedEndTime, trainer: resolvedTrainer || "Artemios Gavalas" }],
+      { excludeRegistrationId: reg.id }
+    ).catch(() => "This session may have just been booked. Please refresh the page and try again.");
+    if (pairBlock) {
+      return NextResponse.json({ error: pairBlock }, { status: 400 });
     }
   }
 

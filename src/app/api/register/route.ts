@@ -3,6 +3,7 @@ import { allocatePackageCoverage } from "@/lib/package-coverage";
 import { getStripe, buildCreditDiscount } from "@/lib/stripe";
 import { calcServiceFee, serviceFeeItemName, fmtMoney, calcPrivatePrice, getTrainerTier, REFERRAL_CREDIT_SESSION_PRICE, volumeDiscountPct } from "@/lib/pricing";
 import { getWeeklySchedule, getCamps, isPrivateWindowOfferedByTrainer } from "@/lib/sheets";
+import { guardPairedBooking, loadPairedTimes } from "@/lib/paired-times-server";
 import { fullCampPrice, isFullCampOnly, priceNumber } from "@/lib/camp-pricing";
 import { resolveRequestEmail } from "@/lib/request-email";
 import { NEW_CLIENT_DISCOUNT_ENABLED } from "@/lib/feature-flags";
@@ -281,6 +282,16 @@ export async function POST(req: NextRequest) {
           { error: `This email is already registered for the following session${duplicateSessions.length > 1 ? "s" : ""}: ${dupDates}. Please deselect ${duplicateSessions.length > 1 ? "them" : "it"} and try again.` },
           { status: 400 }
         );
+      }
+
+      // Paired times: a group whose paired private is booked isn't available
+      // (see paired-times-server.ts). Last check before anything is written or charged.
+      const weeklyPairBlock = await guardPairedBooking(
+        weeklySessions.map((s: { date: string; startTime: string; endTime: string }, i: number) => ({ type: "weekly", date: s.date, startTime: s.startTime, endTime: s.endTime, trainer: liveWeeklyMatches[i]!.trainer || "Artemios Gavalas" })),
+        { pairs: await loadPairedTimes({ weekly: liveWeeklySchedule }) }
+      ).catch(() => "This session may have just been booked. Please refresh the page and try again.");
+      if (weeklyPairBlock) {
+        return NextResponse.json({ error: weeklyPairBlock }, { status: 400 });
       }
 
       // Same multi-session volume-discount tiers shown on the booking form
@@ -774,6 +785,14 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      // Paired times: a private whose paired group has players isn't available.
+      const privatePairBlock = await guardPairedBooking(
+        privateSessions.map((s: { date: string; startTime: string; endTime: string; trainer: string }) => ({ type, date: s.date, startTime: s.startTime, endTime: s.endTime, trainer: s.trainer }))
+      ).catch(() => "This session may have just been booked. Please refresh the page and try again.");
+      if (privatePairBlock) {
+        return NextResponse.json({ error: privatePairBlock }, { status: 400 });
+      }
+
       const newClient = await isNewClient(email, phone);
       let privateReferrer: { email: string; name: string } | null = null;
       if (submittedReferralCode && newClient) {
@@ -1064,6 +1083,13 @@ export async function POST(req: NextRequest) {
       ]);
       if (!slotOffered || slotConflicting) {
         return NextResponse.json({ error: "This session may have just been booked. Please refresh the page and try again." }, { status: 400 });
+      }
+
+      // Paired times: a private whose paired group has players isn't available.
+      const singlePairBlock = await guardPairedBooking([{ type, date: bookedDate, startTime: bookedStartTime, endTime: bookedEndTime, trainer: bookedTrainer }])
+        .catch(() => "This session may have just been booked. Please refresh the page and try again.");
+      if (singlePairBlock) {
+        return NextResponse.json({ error: singlePairBlock }, { status: 400 });
       }
 
       const newClient = await isNewClient(email, phone);

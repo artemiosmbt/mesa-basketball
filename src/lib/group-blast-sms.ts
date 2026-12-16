@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { groupsStillOffered } from "@/lib/paired-times-server";
 import { getWeeklySchedule, type WeeklySession } from "@/lib/sheets";
 import { normalizeDate } from "@/lib/calendar";
 import { canonicalGroupForLabel, CANONICAL_GROUPS } from "@/lib/group-matching";
@@ -130,7 +131,8 @@ export async function computeGroupBlast(targetDate: string): Promise<BlastPrevie
   const supabase = getSupabaseAdmin();
   const dateLabel = formatDateLabel(targetDate);
 
-  const schedule = await getWeeklySchedule({ noCache: true });
+  // Paired times: a group whose paired private is booked isn't offered.
+  const schedule = await groupsStillOffered(await getWeeklySchedule({ noCache: true }), "announce");
   const sessionsOnDate = schedule.filter((s) => normalizeDate(s.date) === targetDate);
 
   const groupToSessions = new Map<CanonicalGroupId, WeeklySession[]>();

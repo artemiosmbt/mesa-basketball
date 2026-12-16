@@ -10,6 +10,7 @@ import {
 import { sendRescheduleNotification } from "@/lib/email";
 import { sendSMS, sendAdminSMS, formatDateWithDay, resolveLocationName } from "@/lib/sms";
 import { getWeeklySchedule } from "@/lib/sheets";
+import { guardPairedBooking } from "@/lib/paired-times-server";
 import { addAccountCredit, deductAccountCredit, setAppliedAccountCredit, addReferralCredit, addRegistration, cancelRegistration, logLateFeeEvent, logRegistrationTopupCharge, getPackageById, countPackageSessionsUsed, setPackageSessions, checkGroupSessionCapacity, updateRegistrationsPricing, claimBulkBatch, releaseBulkBatch } from "@/lib/supabase";
 import { isLateAction, resolveOffSessionPaymentSource, chargeSavedCardOffSession, issueStripeRefund, computeBulkWeeklySettlement, fullPriceForWeeklyRow, rescheduleDiscountPct, expireStaleCheckouts } from "@/lib/booking-finalize";
 import { calcServiceFee, serviceFeeLabel, fmtMoney, calcPrivatePrice, fullPriceForType, getTrainerTier, effectiveSessionPrice } from "@/lib/pricing";
@@ -262,6 +263,24 @@ export async function POST(req: NextRequest) {
         await releaseClaim();
         return NextResponse.json({ error: "That session is now full." }, { status: 400 });
       }
+    }
+  }
+
+  // Paired times apply to admin moves too (owner's rule): a group whose paired
+  // private is booked, or a private whose paired group has players, can't be
+  // moved onto. Only when the slot actually changes; this booking never
+  // counts against itself.
+  const slotChanges = effectiveType !== reg.type
+    || reg.booked_date !== bookedDate || reg.booked_start_time !== bookedStartTime
+    || reg.booked_end_time !== bookedEndTime || (reg.booked_trainer || undefined) !== (resolvedTrainer || undefined);
+  if (slotChanges && (effectiveType === "weekly" || isNewPrivate)) {
+    const pairBlock = await guardPairedBooking(
+      [{ type: effectiveType, date: bookedDate, startTime: bookedStartTime, endTime: bookedEndTime, trainer: resolvedTrainer || "Artemios Gavalas" }],
+      { excludeRegistrationId: id, admin: true }
+    ).catch(() => "Couldn't check whether that time is a taken paired time. Nothing was changed; try again.");
+    if (pairBlock) {
+      await releaseClaim();
+      return NextResponse.json({ error: pairBlock }, { status: 400 });
     }
   }
 

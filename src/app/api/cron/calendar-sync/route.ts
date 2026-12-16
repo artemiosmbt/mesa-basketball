@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { groupsStillOffered } from "@/lib/paired-times-server";
 import { verifyCronSecret } from "@/lib/auth";
 import { getWeeklySchedule, getCamps } from "@/lib/sheets";
 import { upsertGroupSessionCalendarEvent, deleteStaleGroupSessionEvents, sanitizeTagLabel } from "@/lib/calendar";
@@ -30,7 +31,8 @@ export async function GET(req: NextRequest) {
 
   // Sync all upcoming weekly group sessions
   try {
-    const sessions = await getWeeklySchedule();
+    // Paired times: an empty group whose paired private is booked won't happen.
+    const sessions = await groupsStillOffered(await getWeeklySchedule(), "calendar");
     for (const session of sessions) {
       if (!session.date || session.date < today) continue;
       expectedTags.add(`[mesa-session:${session.date}|${session.startTime}|${sanitizeTagLabel(session.group || "Group_Session")}]`);

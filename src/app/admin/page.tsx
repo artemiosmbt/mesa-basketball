@@ -11,6 +11,8 @@ import { formatTime12 as stpaulsTime12, nyNow as stpaulsNyNow, toMinutes as stpa
 import { type CanonicalGroupId } from "@/lib/athletes";
 import { CANONICAL_GROUPS } from "@/lib/group-matching";
 import StPaulsPracticesTab from "./StPaulsPracticesTab";
+import PairedTimesTab, { type PairedData } from "./PairedTimesTab";
+import { isOnPairedTime, type PairedTime } from "@/lib/paired-times";
 
 interface Registration {
   id: string;
@@ -1380,6 +1382,15 @@ interface CardCtx {
   weeklyCapacity: Map<string, number>;
   campCapacity: Map<string, number>;
   feeEvents: Map<string, FeeEvent[]>;
+  // Owner only (null for trainers): every paired time in the sheet, for the "Paired" tag.
+  pairedTimes: PairedTime[] | null;
+}
+
+// "Paired" tag on the outside of a card (owner only): this session is on a
+// paired time — a group and a private at the same date, time, trainer and place.
+function PairedTag({ r, ctx }: { r: Registration; ctx: CardCtx }) {
+  if (!ctx.pairedTimes || !isOnPairedTime(ctx.pairedTimes, { type: r.type, date: r.booked_date, startTime: r.booked_start_time, endTime: r.booked_end_time, trainer: r.booked_trainer })) return null;
+  return <span className="rounded-full bg-fuchsia-900/60 text-fuchsia-300 px-2 py-0.5 text-xs font-semibold">Paired</span>;
 }
 
 function RegCard({ r, isPast = false, ctx }: { r: Registration; isPast?: boolean; ctx: CardCtx }) {
@@ -1400,6 +1411,7 @@ function RegCard({ r, isPast = false, ctx }: { r: Registration; isPast?: boolean
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="font-medium text-sm">{r.parent_name}</span>
             <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${isPickup(r) ? "bg-orange-500 text-white" : "bg-amber-400 text-blue-900"}`}>{typePillLabel(r.type, r.session_details)}</span>
+            <PairedTag r={r} ctx={ctx} />
             {r.within_package && (
               <span className="rounded-full bg-teal-900/40 text-teal-400 px-2 py-0.5 text-xs font-medium">pkg</span>
             )}
@@ -1580,6 +1592,7 @@ function FolderCard({ folder, isPast = false, ctx }: { folder: Folder; isPast?: 
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${isPickup(sample) ? "bg-orange-500 text-white" : "bg-amber-400 text-blue-900"}`}>{typePillLabel(sample.type, sample.session_details)}</span>
+            <PairedTag r={sample} ctx={ctx} />
             <span className="font-medium text-sm">{folderLabel(sample)}</span>
             {(() => { const da = daysAway(sample.booked_date); return da ? <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${da.cls}`}>{da.label}</span> : null; })()}
             {noShowCount > 0 && (
@@ -1637,7 +1650,7 @@ export default function AdminPage() {
   const [loading, setLoading] = useState(true);
   const [registrations, setRegistrations] = useState<Registration[]>([]);
   const [profilesMap, setProfilesMap] = useState<Record<string, { phone: string; parentName: string; kids: ProfileKid[] }>>({});
-  const [tab, setTab] = useState<"upcoming" | "past" | "clients" | "calendar" | "groups" | "schedule" | "stpauls">("upcoming");
+  const [tab, setTab] = useState<"upcoming" | "past" | "clients" | "calendar" | "groups" | "schedule" | "stpauls" | "paired">("upcoming");
   const [typeFilter, setTypeFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [clientSearch, setClientSearch] = useState("");
@@ -1915,6 +1928,20 @@ export default function AdminPage() {
       .catch(() => {});
   }, [token, authCtx, tab, stpaulsVersion]);
   const stpaulsPending = authCtx?.role === "admin" ? myStPauls.filter((p) => !p.assignedTrainer).length : 0;
+
+  // Paired times — owner only. Loaded with the dashboard (for the "Paired"
+  // tag on cards) and again whenever the tab is opened or refreshed.
+  const [pairedData, setPairedData] = useState<PairedData | null>(null);
+  const [pairedError, setPairedError] = useState("");
+  const [pairedVersion, setPairedVersion] = useState(0);
+  useEffect(() => {
+    if (!token || authCtx?.role !== "admin") return;
+    setPairedError("");
+    fetch("/api/admin/data?view=paired", { headers: { Authorization: `Bearer ${token}` } })
+      .then(async (r) => { const d = await r.json(); if (!r.ok) throw new Error(d.error || "Couldn't load paired times."); setPairedData(d); })
+      .catch((e) => setPairedError(e instanceof Error ? e.message : "Couldn't load paired times."));
+  }, [token, authCtx, tab === "paired", pairedVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  const pairedClashes = pairedData ? pairedData.upcoming.filter((u) => u.status === "clash").length : 0;
 
   async function loadAllPast() {
     if (!token) return;
@@ -2632,6 +2659,7 @@ export default function AdminPage() {
     addPlayerOpenId, addPlayerName, setAddPlayerName, submitAddPlayer, addPlayerSaving, setAddPlayerOpenId, addPlayerError, setAddPlayerError,
     setCancelNoRefund, setCancelRefundTo, setCancelAmountOverride, setCancelPrompt, cancelling, openReschedule, noShowConfirm, setNoShowConfirm, noShowing, markNoShow, deleteRegistration, deleting,
     weeklyCapacity, campCapacity, feeEvents,
+    pairedTimes: authCtx?.role === "admin" ? (pairedData?.pairs ?? null) : null,
   };
 
   if (loading) {
@@ -2756,7 +2784,7 @@ export default function AdminPage() {
 
         {/* Tabs */}
         <div className="flex flex-wrap gap-2 mb-6">
-          {(authCtx?.role === "admin" ? (["upcoming", "schedule", "past", "calendar", "clients", "groups", "stpauls"] as const) : (["upcoming", "schedule", "past", "calendar", "stpauls"] as const)).map((t) => (
+          {(authCtx?.role === "admin" ? (["upcoming", "schedule", "past", "calendar", "clients", "groups", "stpauls", "paired"] as const) : (["upcoming", "schedule", "past", "calendar", "stpauls"] as const)).map((t) => (
             <button
               key={t}
               onClick={() => { setTab(t); setSelectedClient(null); }}
@@ -2769,13 +2797,15 @@ export default function AdminPage() {
                 </span>
               ) : t === "clients" ? "Clients" : t === "stpauls" ? (
                 <>St. Paul&apos;s Practices{stpaulsPending > 0 && <span className="ml-1.5 rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-brown-950">{stpaulsPending} pending</span>}</>
+              ) : t === "paired" ? (
+                <>Paired Times{pairedClashes > 0 && <span className="ml-1.5 rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-bold text-white">{pairedClashes} clash</span>}</>
               ) : "Groups"}
             </button>
           ))}
         </div>
 
         {/* Trainer filter — admin and elevated trainer accounts only; applies across Upcoming/Past/Calendar (admin also gets Clients, elevated trainer does not) */}
-        {(authCtx?.role === "admin" || authCtx?.role === "elevated_trainer") && availableTrainers.length > 0 && tab !== "stpauls" && (
+        {(authCtx?.role === "admin" || authCtx?.role === "elevated_trainer") && availableTrainers.length > 0 && tab !== "stpauls" && tab !== "paired" && (
           <div className="flex flex-wrap items-center gap-2 mb-6">
             <span className="text-xs uppercase tracking-wider text-brown-500">Trainer</span>
             <select
@@ -2810,6 +2840,10 @@ export default function AdminPage() {
         )}
 
         {/* St. Paul's team practices — own table, never mixed into the tabs above */}
+        {tab === "paired" && authCtx?.role === "admin" && (
+          <PairedTimesTab data={pairedData} error={pairedError} onRefresh={() => setPairedVersion((v) => v + 1)} />
+        )}
+
         {tab === "stpauls" && token && (
           <StPaulsPracticesTab token={token} isAdmin={authCtx?.role === "admin"} onChanged={() => setStpaulsVersion((v) => v + 1)} />
         )}

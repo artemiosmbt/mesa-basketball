@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { getWeeklySchedule, getCamps, getPrivateSlots } from "@/lib/sheets";
 import { getBookedSlots, getGroupSessionEnrollment } from "@/lib/supabase";
+import { pairedScheduleFilter } from "@/lib/paired-times-server";
+import { findPairedTimes, hideTakenSides } from "@/lib/paired-times";
 
 import {
   demoWeeklySchedule,
@@ -113,10 +115,23 @@ export async function GET(request: Request) {
 
     const et = getNowET();
 
+    // Paired times: the taken side of each pair is removed, for clients and
+    // the admin reschedule picker alike (see paired-times.ts). If bookings
+    // can't be read, both sides of every pair are hidden rather than risk
+    // showing one that's taken.
+    let shown: { weekly: typeof weeklySchedule; privateSlots: typeof privateSlots };
+    try {
+      shown = await pairedScheduleFilter(weeklySchedule, privateSlots);
+    } catch (err) {
+      console.error("Paired times filter failed; hiding every paired time:", err);
+      const all = findPairedTimes(weeklySchedule, privateSlots).map((pair) => ({ pair, groupRows: [{ id: "?", type: "weekly", date: pair.date, startTime: pair.startTime, trainer: pair.trainer }], privateRows: [{ id: "?", type: "private", date: pair.date, startTime: pair.startTime, endTime: pair.endTime, trainer: pair.trainer }], status: "clash" as const }));
+      shown = hideTakenSides(weeklySchedule, privateSlots, all);
+    }
+
     return NextResponse.json({
-      weeklySchedule: weeklySchedule.filter(s => isUpcoming(s.date, s.startTime, et) || (withLookback && isWithinOneDayLookback(s.date, et))),
+      weeklySchedule: shown.weekly.filter(s => isUpcoming(s.date, s.startTime, et) || (withLookback && isWithinOneDayLookback(s.date, et))),
       camps,
-      privateSlots: privateSlots.filter(s => s.available && (isUpcoming(s.date, s.startTime, et) || (withLookback && isWithinOneDayLookback(s.date, et)))),
+      privateSlots: shown.privateSlots.filter(s => s.available && (isUpcoming(s.date, s.startTime, et) || (withLookback && isWithinOneDayLookback(s.date, et)))),
       bookedSlots,
       groupEnrollment,
     });

@@ -4,6 +4,7 @@ import { verifyDashboardAccess } from "@/lib/auth";
 import { requireTrainerNameConfigured, trainerScopeFilter, normalizeDropdownTrainer, deriveOwnClientEmails, scopeToOwnClients } from "@/lib/admin-data-scope";
 import { attachComputedFields } from "@/lib/admin-registration-enrichment";
 import { getWeeklySchedule, getPrivateSlots, parseTimeToMins } from "@/lib/sheets";
+import { loadPairedTimes, getPairStates, isUpcomingPair, pairedScheduleFilter } from "@/lib/paired-times-server";
 import { getGroupSessionEnrollment } from "@/lib/supabase";
 import { trainerNamesMatch } from "@/lib/trainers";
 import { fetchAllRows, fetchInChunks } from "@/lib/fetch-all";
@@ -220,6 +221,28 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ clients });
   }
 
+  // Paired times — owner only (trainers never see that a time is paired).
+  // Every pair in the sheet (past ones too, for the "Paired" tag on past
+  // cards) and, for upcoming ones, who holds each side.
+  if (view === "paired") {
+    if (ctx.role !== "admin") {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const pairs = await loadPairedTimes();
+    const upcoming = pairs.filter(isUpcomingPair);
+    const states = await getPairStates(upcoming);
+    const person = (r: { kids?: string | null; parentName?: string | null; players?: number | null }) => ({ kids: r.kids || "", parent: r.parentName || "", players: r.players || 1 });
+    return NextResponse.json({
+      pairs,
+      upcoming: states.map((st) => ({
+        pair: st.pair,
+        status: st.status,
+        group: st.groupRows.map(person),
+        private: st.privateRows.map(person),
+      })),
+    });
+  }
+
   // Groups tab — admin-only management view over every saved athlete's
   // profile (grade/DOB/group assignments), independent of any registration
   // data. Split out from the old catch-all fetch below so opening the
@@ -397,11 +420,15 @@ export async function GET(req: NextRequest) {
       return parseTimeToMins(startTime) > nowMins;
     }
 
-    const [weeklySessions, privateSlotsAll, enrollment] = await Promise.all([
+    const [weeklyRaw, privateRaw, enrollment] = await Promise.all([
       getWeeklySchedule(),
       getPrivateSlots(),
       getGroupSessionEnrollment(),
     ]);
+    // Paired times: the taken side isn't on a trainer's schedule either (it
+    // won't happen). If bookings can't be read, show the sheet as it is.
+    const { weekly: weeklySessions, privateSlots: privateSlotsAll } = await pairedScheduleFilter(weeklyRaw, privateRaw)
+      .catch(() => ({ weekly: weeklyRaw, privateSlots: privateRaw }));
 
     const groupSessions = weeklySessions
       .filter((s) => s.date && s.startTime && rowIsUpcoming(s.date, s.startTime))

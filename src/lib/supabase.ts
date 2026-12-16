@@ -1822,7 +1822,7 @@ export const PENDING_PAYMENT_GRACE_MS = 3 * 60 * 1000;
 // still pending are checkouts Stripe wouldn't let us end because someone is
 // paying at that very moment. Those must keep the spot.
 const PENDING_HOLD_LOOKBACK_MS = 35 * 60 * 1000;
-function pendingPaymentGraceFilter(): string {
+export function pendingPaymentGraceFilter(): string {
   const cutoff = new Date(Date.now() - PENDING_HOLD_LOOKBACK_MS).toISOString();
   return `status.eq.confirmed,and(status.eq.pending_payment,created_at.gte.${cutoff})`;
 }
